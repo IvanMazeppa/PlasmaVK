@@ -15,8 +15,8 @@ vcpkg_installed/
 .idea/usage.statistics.xml
 .idea/dictionaries/
 .idea/*.iml
-.idea/modules.xml
 .idea/sonarlint/
+.idea/easycode/
 *.iws
 
 # Visual Studio
@@ -32,9 +32,8 @@ vcpkg_installed/
 .vscode/
 *.code-workspace
 
-# Compiled shader files (if you want to regenerate them)
-# Uncomment if you prefer to compile shaders during build
-# *.spv
+# Compiled shader files (regenerated during build)
+*.spv
 
 # OS generated files
 .DS_Store
