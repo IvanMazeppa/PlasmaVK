@@ -1,0 +1,16 @@
+{
+  "name": "plasma-vk",
+  "version": "1.0.0",
+  "description": "Plasma fluid dynamics simulation using Vulkan",
+  "dependencies": [
+    "vulkan-headers",
+    "vulkan-memory-allocator",
+    "glfw3",
+    "glm",
+    "imgui",
+    "volk",
+    "vk-bootstrap",
+    "shaderc",
+    "spirv-tools"
+  ]
+}
