@@ -20,10 +20,10 @@
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
 
-// ImGui for UI
+// ImGui for UI (temporarily disabled until backends are available)
 #include <imgui.h>
-#include <imgui_impl_glfw.h>
-#include <imgui_impl_vulkan.h>
+// #include <imgui_impl_glfw.h>
+// #include <imgui_impl_vulkan.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -360,7 +360,8 @@ int main(){
     gpCI.pNext = &renderInfo;
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
 
-    // === ImGui Setup ===
+    // === ImGui Setup (temporarily disabled) ===
+    /*
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -387,6 +388,7 @@ int main(){
     init_info.Allocator = nullptr;
     init_info.CheckVkResultFn = nullptr;
     ImGui_ImplVulkan_Init(&init_info, VK_NULL_HANDLE);
+    */
 
     auto t0 = std::chrono::steady_clock::now();
 
@@ -404,10 +406,12 @@ int main(){
             hKeyPressed = false;
         }
         
-        // Start the Dear ImGui frame
+        // Start the Dear ImGui frame (temporarily disabled)
+        /*
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
+        */
 
         int fbW=0, fbH=0; glfwGetFramebufferSize(win,&fbW,&fbH);
         if(fbW==0||fbH==0){
@@ -436,8 +440,8 @@ int main(){
         float t = std::chrono::duration<float>(std::chrono::steady_clock::now()-t0).count();
         static float last_t = t; float dt = std::max(0.0f, t - last_t); last_t = t;
         
-        // UI controls
-        renderUI(ui, dt, MAX_PARTICLE_COUNT);
+        // UI controls (temporarily disabled)
+        // renderUI(ui, dt, MAX_PARTICLE_COUNT);
         if (ui.needsReset) {
             resetParticles(allocator, posSSBO, velSSBO, ui);
             ui.needsReset = false;
@@ -501,11 +505,13 @@ int main(){
         vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
         vkCmdDraw(cmd, 4 * ui.particleCount, 1, 0, 0);  // 4 vertices per particle, no instancing
 
-        // Render UI on top
+        // Render UI on top (temporarily disabled)
+        /*
         if (ui.showUI) {
             ImGui::Render();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         }
+        */
 
         vkCmdEndRendering(cmd);
 
@@ -575,7 +581,8 @@ static void resetParticles(VmaAllocator allocator, Buffer& posSSBO, Buffer& velS
     vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
 }
 
-// UI rendering function
+// UI rendering function (temporarily disabled until ImGui backends are available)
+/*
 static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
     if (!ui.showUI) return;
     
@@ -615,6 +622,7 @@ static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
     
     ImGui::End();
 }
+*/
 
 static void recreate_swapchain(GLFWwindow* win,
                                VkDevice device,
