@@ -5,10 +5,11 @@ layout(local_size_x=256) in;
 layout(std430, binding=0) buffer Positions { vec4 pos[]; };
 layout(std430, binding=1) buffer Velocities { vec4 vel[]; };
 
-// Push constants matching main.cpp: {float dt; uint32_t count;}
+// Push constants: {float dt; uint32_t count; float gravity;}
 layout(push_constant) uniform PC {
     float dt;
     uint count;
+    float gravity;
 } pc;
 
 void main(){
@@ -31,6 +32,6 @@ void main(){
         }
     }
     
-    // Apply slight gravity for visual interest
-    vel[i].y -= 0.1 * pc.dt;
+    // Apply gravity (controllable from UI)
+    vel[i].y -= pc.gravity * pc.dt;
 }

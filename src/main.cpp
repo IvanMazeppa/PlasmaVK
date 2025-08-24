@@ -73,6 +73,7 @@ static Buffer make_ssbo(VmaAllocator allocator, VkDeviceSize bytes){
     return B;
 }
 
+// Forward declarations
 static void recreate_swapchain(GLFWwindow* win,
                                VkDevice device,
                                vkb::PhysicalDevice phys,
@@ -84,6 +85,10 @@ static void recreate_swapchain(GLFWwindow* win,
                                std::vector<VkSemaphore>& renderDonePerImage,
                                std::vector<uint8_t>& firstUsePerImage,
                                VkExtent2D& extent);
+
+struct UIState;
+static void resetParticles(VmaAllocator allocator, Buffer& posSSBO, Buffer& velSSBO, const UIState& ui);
+static void renderUI(UIState& ui, float dt, uint32_t maxParticles);
 
 int main(){
     // GLFW + Volk
@@ -288,7 +293,7 @@ int main(){
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
-    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=8; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=12; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; // dt(4) + count(4) + gravity(4)
     VkPipelineLayoutCreateInfo plCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plCI.setLayoutCount=1; plCI.pSetLayouts=&setLayout; plCI.pushConstantRangeCount=1; plCI.pPushConstantRanges=&pcCompute;
     VkPipelineLayout compLayout; VK_CHECK(vkCreatePipelineLayout(device,&plCI,nullptr,&compLayout));
@@ -387,6 +392,22 @@ int main(){
 
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
+        
+        // Handle keyboard input
+        static bool hKeyPressed = false;
+        if (glfwGetKey(win, GLFW_KEY_H) == GLFW_PRESS) {
+            if (!hKeyPressed) {
+                ui.showUI = !ui.showUI;
+                hKeyPressed = true;
+            }
+        } else {
+            hKeyPressed = false;
+        }
+        
+        // Start the Dear ImGui frame
+        ImGui_ImplVulkan_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
 
         int fbW=0, fbH=0; glfwGetFramebufferSize(win,&fbW,&fbH);
         if(fbW==0||fbH==0){
@@ -414,12 +435,19 @@ int main(){
         // COMPUTE
         float t = std::chrono::duration<float>(std::chrono::steady_clock::now()-t0).count();
         static float last_t = t; float dt = std::max(0.0f, t - last_t); last_t = t;
+        
+        // UI controls
+        renderUI(ui, dt, MAX_PARTICLE_COUNT);
+        if (ui.needsReset) {
+            resetParticles(allocator, posSSBO, velSSBO, ui);
+            ui.needsReset = false;
+        }
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compLayout, 0, 1, &dset, 0, nullptr);
-        struct { float dt; uint32_t count; } PCc{ dt, PARTICLE_COUNT };
+        struct { float dt; uint32_t count; float gravity; } PCc{ dt * ui.simulationSpeed, ui.particleCount, ui.gravityStrength };
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
-        uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
+        uint32_t groups = (ui.particleCount + 256 - 1)/256;
         vkCmdDispatch(cmd, groups, 1, 1);
 
         // SSBO write -> vertex read
@@ -469,9 +497,15 @@ int main(){
         VkPipeline gfxPipeLocal = gfxPipe;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxPipeLocal);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxLayout, 0, 1, &dset, 0, nullptr);
-        struct { float size; uint32_t offset; } PCg{ 0.005f, 0 };  // Smaller particles for better visibility
+        struct { float size; uint32_t offset; } PCg{ ui.particleSize, 0 };
         vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
-        vkCmdDraw(cmd, 4 * PARTICLE_COUNT, 1, 0, 0);  // 4 vertices per particle, no instancing
+        vkCmdDraw(cmd, 4 * ui.particleCount, 1, 0, 0);  // 4 vertices per particle, no instancing
+
+        // Render UI on top
+        if (ui.showUI) {
+            ImGui::Render();
+            ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+        }
 
         vkCmdEndRendering(cmd);
 
@@ -511,6 +545,75 @@ int main(){
     // (destroy pipelines/layouts/shaders/descriptors/semaphores/cmdpool/swapchain/instance as in your previous file)
     // ... same as before ...
     return 0;
+}
+
+// Helper function to reset particle positions and velocities
+static void resetParticles(VmaAllocator allocator, Buffer& posSSBO, Buffer& velSSBO, const UIState& ui) {
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> posRange(-0.5f, 0.5f);
+    std::uniform_real_distribution<float> velRange(-0.2f, 0.2f);
+    std::uniform_real_distribution<float> velUp(0.1f, 0.5f);
+    
+    float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
+    float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
+    
+    for(uint32_t i = 0; i < ui.particleCount; i++){ 
+        // Position: concentrated in center with some spread
+        p[4*i+0] = posRange(rng); 
+        p[4*i+1] = posRange(rng) - 0.3f; // Start lower in screen
+        p[4*i+2] = 0.0f; 
+        p[4*i+3] = 1.0f; 
+        
+        // Velocity: radial outward with upward bias (fountain effect)
+        float angle = (float(i) / float(ui.particleCount)) * 6.28318f;
+        v[4*i+0] = velRange(rng) + 0.1f * cos(angle);
+        v[4*i+1] = velUp(rng);  // Upward velocity
+        v[4*i+2] = 0.0f; 
+        v[4*i+3] = 0.0f;
+    }
+    vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
+    vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
+}
+
+// UI rendering function
+static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
+    if (!ui.showUI) return;
+    
+    ImGui::Begin("Plasma Particle Controls", &ui.showUI, ImGuiWindowFlags_AlwaysAutoResize);
+    
+    // Performance info
+    ImGui::Text("FPS: %.1f", 1.0f / dt);
+    ImGui::Text("Frame time: %.3f ms", dt * 1000.0f);
+    ImGui::Separator();
+    
+    // Particle controls
+    ImGui::Text("Particles: %u", ui.particleCount);
+    int particleCountInt = (int)ui.particleCount;
+    if (ImGui::SliderInt("Count", &particleCountInt, 1000, (int)maxParticles, "%d", ImGuiSliderFlags_Logarithmic)) {
+        ui.particleCount = (uint32_t)particleCountInt;
+    }
+    
+    ImGui::SliderFloat("Size", &ui.particleSize, 0.001f, 0.02f, "%.4f");
+    ImGui::SliderFloat("Simulation Speed", &ui.simulationSpeed, 0.0f, 5.0f, "%.2fx");
+    ImGui::SliderFloat("Gravity", &ui.gravityStrength, 0.0f, 1.0f, "%.3f");
+    
+    ImGui::Separator();
+    
+    // Color controls
+    ImGui::ColorEdit3("Particle Color", &ui.colorHue); // Using as RGB for simplicity
+    
+    ImGui::Separator();
+    
+    // Reset button
+    if (ImGui::Button("Reset Particles")) {
+        ui.needsReset = true;
+    }
+    
+    // Help
+    ImGui::Separator();
+    ImGui::Text("Press 'H' to toggle this UI");
+    
+    ImGui::End();
 }
 
 static void recreate_swapchain(GLFWwindow* win,
