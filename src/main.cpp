@@ -345,6 +345,14 @@ int main(){
     VkPipelineShaderStageCreateInfo fs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
     fs.stage=VK_SHADER_STAGE_FRAGMENT_BIT; fs.module=fragSM; fs.pName="main";
     VkPipelineShaderStageCreateInfo stages[2] = {vs,fs};
+    
+    // Empty vertex input state (we generate vertices in shader)
+    VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    vi.vertexBindingDescriptionCount = 0;
+    vi.pVertexBindingDescriptions = nullptr;
+    vi.vertexAttributeDescriptionCount = 0;
+    vi.pVertexAttributeDescriptions = nullptr;
+    
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -372,6 +380,7 @@ int main(){
     renderInfo.colorAttachmentCount = 1; renderInfo.pColorAttachmentFormats = &swapFormat;
     VkGraphicsPipelineCreateInfo gpCI{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     gpCI.stageCount = 2; gpCI.pStages = stages;
+    gpCI.pVertexInputState = &vi;
     gpCI.pInputAssemblyState = &ia;
     gpCI.pViewportState = &vp;
     gpCI.pRasterizationState = &rs;
@@ -381,6 +390,58 @@ int main(){
     gpCI.layout = gfxLayout;
     gpCI.pNext = &renderInfo;
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
+
+    // === ImGui Render Pass (compatibility for ImGui with dynamic rendering) ===
+    VkAttachmentDescription imguiAttachment{};
+    imguiAttachment.format = swapFormat;
+    imguiAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    imguiAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;  // Preserve existing content
+    imguiAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    imguiAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    imguiAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    imguiAttachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    imguiAttachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    
+    VkAttachmentReference imguiColorRef{};
+    imguiColorRef.attachment = 0;
+    imguiColorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    
+    VkSubpassDescription imguiSubpass{};
+    imguiSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    imguiSubpass.colorAttachmentCount = 1;
+    imguiSubpass.pColorAttachments = &imguiColorRef;
+    
+    VkSubpassDependency imguiDependency{};
+    imguiDependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    imguiDependency.dstSubpass = 0;
+    imguiDependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    imguiDependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    imguiDependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    imguiDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    
+    VkRenderPassCreateInfo imguiRenderPassCI{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+    imguiRenderPassCI.attachmentCount = 1;
+    imguiRenderPassCI.pAttachments = &imguiAttachment;
+    imguiRenderPassCI.subpassCount = 1;
+    imguiRenderPassCI.pSubpasses = &imguiSubpass;
+    imguiRenderPassCI.dependencyCount = 1;
+    imguiRenderPassCI.pDependencies = &imguiDependency;
+    
+    VkRenderPass imguiRenderPass;
+    VK_CHECK(vkCreateRenderPass(device, &imguiRenderPassCI, nullptr, &imguiRenderPass));
+    
+    // Create framebuffers for ImGui (one per swapchain image)
+    std::vector<VkFramebuffer> imguiFramebuffers(images.size());
+    for (size_t i = 0; i < images.size(); i++) {
+        VkFramebufferCreateInfo fbCI{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+        fbCI.renderPass = imguiRenderPass;
+        fbCI.attachmentCount = 1;
+        fbCI.pAttachments = &imageViews[i];
+        fbCI.width = extent.width;
+        fbCI.height = extent.height;
+        fbCI.layers = 1;
+        VK_CHECK(vkCreateFramebuffer(device, &fbCI, nullptr, &imguiFramebuffers[i]));
+    }
 
     // === ImGui Setup ===
     // Setup Dear ImGui context
@@ -408,6 +469,7 @@ int main(){
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     init_info.Allocator = nullptr;
     init_info.CheckVkResultFn = nullptr;
+    init_info.RenderPass = imguiRenderPass;  // Provide the render pass for ImGui
     ImGui_ImplVulkan_Init(&init_info);
     
     // Upload ImGui fonts
@@ -537,13 +599,24 @@ int main(){
         vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
         vkCmdDraw(cmd, 4 * ui.particleCount, 1, 0, 0);  // 4 vertices per particle, no instancing
 
-        // Render UI on top
+        vkCmdEndRendering(cmd);
+        
+        // Render ImGui UI using render pass
         if (ui.showUI) {
             ImGui::Render();
+            
+            // Begin ImGui render pass
+            VkRenderPassBeginInfo rpBegin{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+            rpBegin.renderPass = imguiRenderPass;
+            rpBegin.framebuffer = imguiFramebuffers[idx];
+            rpBegin.renderArea.extent = extent;
+            rpBegin.clearValueCount = 0;  // We're loading existing content
+            rpBegin.pClearValues = nullptr;
+            
+            vkCmdBeginRenderPass(cmd, &rpBegin, VK_SUBPASS_CONTENTS_INLINE);
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+            vkCmdEndRenderPass(cmd);
         }
-
-        vkCmdEndRendering(cmd);
 
         VkImageMemoryBarrier2 toPresent{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
         toPresent.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
