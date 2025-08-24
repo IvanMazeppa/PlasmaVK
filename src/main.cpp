@@ -20,10 +20,10 @@
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
 
-// ImGui for UI (temporarily disabled until backends are available)
+// ImGui for UI
 #include <imgui.h>
-// #include <imgui_impl_glfw.h>
-// #include <imgui_impl_vulkan.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -283,6 +283,27 @@ int main(){
     writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &velInfo, nullptr };
     vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr); // 5 args; copies=0. :contentReference[oaicite:6]{index=6}
 
+    // === ImGui Descriptor Pool ===
+    VkDescriptorPoolSize imguiPoolSizes[] = {
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1000 },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 1000 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1000 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1000 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, 1000 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1000 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1000 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1000 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC, 1000 },
+        { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1000 }
+    };
+    VkDescriptorPoolCreateInfo imguiPoolCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    imguiPoolCI.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    imguiPoolCI.maxSets = 1000;
+    imguiPoolCI.poolSizeCount = (uint32_t)std::size(imguiPoolSizes);
+    imguiPoolCI.pPoolSizes = imguiPoolSizes;
+    VkDescriptorPool imguiPool; VK_CHECK(vkCreateDescriptorPool(device, &imguiPoolCI, nullptr, &imguiPool));
+
     // Pipelines
     auto compBytes = load_spirv("shaders/particles.comp.spv");
     std::fprintf(stderr, "[INFO] Compute shader size: %zu bytes\n", compBytes.size() * sizeof(uint32_t));
@@ -360,8 +381,7 @@ int main(){
     gpCI.pNext = &renderInfo;
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
 
-    // === ImGui Setup (temporarily disabled) ===
-    /*
+    // === ImGui Setup ===
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -380,7 +400,7 @@ int main(){
     init_info.QueueFamily = gfxFamily;
     init_info.Queue = gfxQ;
     init_info.PipelineCache = VK_NULL_HANDLE;
-    init_info.DescriptorPool = dpool; // Reuse existing descriptor pool
+    init_info.DescriptorPool = imguiPool; // Use dedicated ImGui pool
     init_info.Subpass = 0;
     init_info.MinImageCount = (uint32_t)images.size();
     init_info.ImageCount = (uint32_t)images.size();
@@ -388,7 +408,20 @@ int main(){
     init_info.Allocator = nullptr;
     init_info.CheckVkResultFn = nullptr;
     ImGui_ImplVulkan_Init(&init_info, VK_NULL_HANDLE);
-    */
+    
+    // Upload ImGui fonts
+    VK_CHECK(vkResetCommandBuffer(cmd,0));
+    VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+    beginInfo.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(cmd, &beginInfo));
+    ImGui_ImplVulkan_CreateFontsTexture(cmd);
+    VK_CHECK(vkEndCommandBuffer(cmd));
+    VkSubmitInfo submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
+    submitInfo.commandBufferCount = 1;
+    submitInfo.pCommandBuffers = &cmd;
+    VK_CHECK(vkQueueSubmit(gfxQ, 1, &submitInfo, VK_NULL_HANDLE));
+    VK_CHECK(vkDeviceWaitIdle(device));
+    ImGui_ImplVulkan_DestroyFontUploadObjects();
 
     auto t0 = std::chrono::steady_clock::now();
 
@@ -406,12 +439,10 @@ int main(){
             hKeyPressed = false;
         }
         
-        // Start the Dear ImGui frame (temporarily disabled)
-        /*
+        // Start the Dear ImGui frame
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        */
 
         int fbW=0, fbH=0; glfwGetFramebufferSize(win,&fbW,&fbH);
         if(fbW==0||fbH==0){
@@ -440,8 +471,8 @@ int main(){
         float t = std::chrono::duration<float>(std::chrono::steady_clock::now()-t0).count();
         static float last_t = t; float dt = std::max(0.0f, t - last_t); last_t = t;
         
-        // UI controls (temporarily disabled)
-        // renderUI(ui, dt, MAX_PARTICLE_COUNT);
+        // UI controls
+        renderUI(ui, dt, MAX_PARTICLE_COUNT);
         if (ui.needsReset) {
             resetParticles(allocator, posSSBO, velSSBO, ui);
             ui.needsReset = false;
@@ -505,13 +536,11 @@ int main(){
         vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
         vkCmdDraw(cmd, 4 * ui.particleCount, 1, 0, 0);  // 4 vertices per particle, no instancing
 
-        // Render UI on top (temporarily disabled)
-        /*
+        // Render UI on top
         if (ui.showUI) {
             ImGui::Render();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         }
-        */
 
         vkCmdEndRendering(cmd);
 
@@ -581,8 +610,7 @@ static void resetParticles(VmaAllocator allocator, Buffer& posSSBO, Buffer& velS
     vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
 }
 
-// UI rendering function (temporarily disabled until ImGui backends are available)
-/*
+// UI rendering function
 static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
     if (!ui.showUI) return;
     
@@ -622,7 +650,6 @@ static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
     
     ImGui::End();
 }
-*/
 
 static void recreate_swapchain(GLFWwindow* win,
                                VkDevice device,
