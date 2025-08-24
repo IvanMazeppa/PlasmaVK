@@ -1,23 +1,34 @@
 #version 460
 layout(location=0) out vec2 vUV;
+layout(location=1) out flat uint vIndex;
 
-layout(std430, binding=0) readonly buffer Particles { vec4 pos[]; }; // only positions if you split
-layout(push_constant) uniform PC { mat4 viewProj; float size; } pc;
+layout(std430, binding=0) readonly buffer Positions { vec4 pos[]; };
 
-// Generate a 2x2 quad in VS (no vertex buffer):
-const vec2 corners[4] = vec2[4](vec2(-1,-1), vec2(1,-1), vec2(-1,1), vec2(1,1));
-layout(location=0) out flat uint vIndex;
+layout(push_constant) uniform PC { 
+    float size; 
+    uint offset;
+} pc;
+
+// Generate a quad per particle using vertex index
+const vec2 corners[4] = vec2[4](
+    vec2(-1, -1), 
+    vec2( 1, -1), 
+    vec2(-1,  1), 
+    vec2( 1,  1)
+);
 
 void main(){
-    uint quad = gl_VertexIndex / 4u;
-    uint corner = gl_VertexIndex % 4u;
-
-    vec3 wpos = pos[quad].xyz;
-    vec2 c = corners[corner];
-
-    // camera-facing in view space
-    vec4 vp = pc.viewProj * vec4(wpos,1.0);
-    // approximate: expand in NDC, let frag kill corners with circle
-    vUV = c;
-    gl_Position = vp + vec4(c * pc.size * vp.w, 0.0, 0.0);
+    uint particleIndex = gl_VertexIndex / 4u;
+    uint cornerIndex = gl_VertexIndex % 4u;
+    
+    // Get particle position (already in clip space -1 to 1)
+    vec3 particlePos = pos[particleIndex].xyz;
+    
+    // Create billboard quad
+    vec2 corner = corners[cornerIndex];
+    vUV = corner;  // Pass UV for fragment shader
+    vIndex = particleIndex;
+    
+    // Position vertex (particle position + billboard offset)
+    gl_Position = vec4(particlePos.xy + corner * pc.size, particlePos.z, 1.0);
 }

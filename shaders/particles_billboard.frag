@@ -1,11 +1,10 @@
-#version 460
-layout(location=0) in vec2 vUV;
-layout(location=0) out vec4 outCol;
+#version 450
+layout(location = 0) in vec2 vUV;
+layout(location = 0) out vec4 outColor;
 
-void main(){
-    float r = length(vUV);
-    if (r>1.0) discard;
-    float alpha = smoothstep(1.0, 0.6, r);
-    vec3 color = vec3(1.0, 0.9, 0.3);  // temp: will drive by speed later
-    outCol = vec4(color*alpha, alpha); // premultiplied
+void main() {
+    float r = length(vUV);                  // 0 at center, 1 at circle edge
+    float alpha = 1.0 - smoothstep(0.6, 1.0, r);  // 1 inside, 0 outside, soft edge
+    vec3  col = vec3(1.0, 0.95, 0.25);      // “yellow”
+    outColor  = vec4(col * alpha, alpha);   // premultiplied output
 }

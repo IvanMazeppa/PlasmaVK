@@ -20,6 +20,11 @@
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
 
+// ImGui for UI
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -205,22 +210,50 @@ int main(){
     VK_CHECK(vmaCreateAllocator(&vmai, &allocator));            // one call only
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
+    // === UI State Variables ===
+    struct UIState {
+        uint32_t particleCount = 50000;
+        float particleSize = 0.005f;
+        float gravityStrength = 0.1f;
+        float simulationSpeed = 1.0f;
+        float colorHue = 0.15f;        // Yellow-ish
+        float colorSaturation = 0.95f;
+        float colorBrightness = 1.0f;
+        bool needsReset = false;
+        bool showUI = true;
+    } ui;
+
     // === Particle buffers (SSBOs) ===
-    const uint32_t PARTICLE_COUNT = 50000;
-    const VkDeviceSize BUF_BYTES  = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per particle
+    const uint32_t MAX_PARTICLE_COUNT = 1000000;  // 1M max particles
+    const VkDeviceSize BUF_BYTES  = MAX_PARTICLE_COUNT * sizeof(float) * 4; // vec4 per particle
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
 
-    // Seed data
+    // Seed data - create an interesting initial distribution
     {
         std::mt19937 rng(42);
-        std::uniform_real_distribution<float> U(-0.9f, 0.9f);
-        std::uniform_real_distribution<float> V(-0.05f, 0.05f);
+        std::uniform_real_distribution<float> posRange(-0.5f, 0.5f);  // Start particles in center area
+        std::uniform_real_distribution<float> velRange(-0.2f, 0.2f);   // More energetic initial velocities
+        std::uniform_real_distribution<float> velUp(0.1f, 0.5f);       // Some upward velocity
+        
         float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
-        for(uint32_t i=0;i<PARTICLE_COUNT;i++){ p[4*i+0]=U(rng); p[4*i+1]=U(rng); p[4*i+2]=0.0f; p[4*i+3]=1.0f; }
-        vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
-        for(uint32_t i=0;i<PARTICLE_COUNT;i++){ v[4*i+0]=V(rng); v[4*i+1]=V(rng); v[4*i+2]=0.0f; v[4*i+3]=0.0f; }
+        
+        for(uint32_t i=0;i<ui.particleCount;i++){ 
+            // Position: concentrated in center with some spread
+            p[4*i+0]=posRange(rng); 
+            p[4*i+1]=posRange(rng) - 0.3f; // Start lower in screen
+            p[4*i+2]=0.0f; 
+            p[4*i+3]=1.0f; 
+            
+            // Velocity: radial outward with upward bias (fountain effect)
+            float angle = (float(i) / float(ui.particleCount)) * 6.28318f; // Spread around circle
+            v[4*i+0]=velRange(rng) + 0.1f * cos(angle);
+            v[4*i+1]=velUp(rng);  // Upward velocity
+            v[4*i+2]=0.0f; 
+            v[4*i+3]=0.0f;
+        }
+        vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
         vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
     }
 
@@ -247,6 +280,11 @@ int main(){
 
     // Pipelines
     auto compBytes = load_spirv("shaders/particles.comp.spv");
+    std::fprintf(stderr, "[INFO] Compute shader size: %zu bytes\n", compBytes.size() * sizeof(uint32_t));
+    if (compBytes.empty()) {
+        std::fprintf(stderr, "[ERROR] Failed to load compute shader SPIR-V\n");
+        return 1;
+    }
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
@@ -262,6 +300,12 @@ int main(){
 
     auto vertBytes = load_spirv("shaders/particles_billboard.vert.spv");
     auto fragBytes = load_spirv("shaders/particles_billboard.frag.spv");
+    std::fprintf(stderr, "[INFO] Vertex shader size: %zu bytes\n", vertBytes.size() * sizeof(uint32_t));
+    std::fprintf(stderr, "[INFO] Fragment shader size: %zu bytes\n", fragBytes.size() * sizeof(uint32_t));
+    if (vertBytes.empty() || fragBytes.empty()) {
+        std::fprintf(stderr, "[ERROR] Failed to load vertex/fragment shader SPIR-V\n");
+        return 1;
+    }
     VkShaderModule vertSM, fragSM;
     smCI.codeSize = vertBytes.size()*sizeof(uint32_t); smCI.pCode = vertBytes.data(); VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&vertSM));
     smCI.codeSize = fragBytes.size()*sizeof(uint32_t); smCI.pCode = fragBytes.data(); VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fragSM));
@@ -285,7 +329,8 @@ int main(){
     VkPipelineColorBlendAttachmentState attBlend{};
     attBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
     attBlend.blendEnable = VK_TRUE;
-    attBlend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    // Premultiplied alpha blending: src = ONE, dst = ONE_MINUS_SRC_ALPHA
+    attBlend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     attBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     attBlend.colorBlendOp = VK_BLEND_OP_ADD;
     attBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -309,6 +354,34 @@ int main(){
     gpCI.layout = gfxLayout;
     gpCI.pNext = &renderInfo;
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
+
+    // === ImGui Setup ===
+    // Setup Dear ImGui context
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO(); (void)io;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    
+    // Setup Dear ImGui style
+    ImGui::StyleColorsDark();
+    
+    // Setup Platform/Renderer backends
+    ImGui_ImplGlfw_InitForVulkan(win, true);
+    ImGui_ImplVulkan_InitInfo init_info = {};
+    init_info.Instance = instance;
+    init_info.PhysicalDevice = phys.physical_device;
+    init_info.Device = device;
+    init_info.QueueFamily = gfxFamily;
+    init_info.Queue = gfxQ;
+    init_info.PipelineCache = VK_NULL_HANDLE;
+    init_info.DescriptorPool = dpool; // Reuse existing descriptor pool
+    init_info.Subpass = 0;
+    init_info.MinImageCount = (uint32_t)images.size();
+    init_info.ImageCount = (uint32_t)images.size();
+    init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    init_info.Allocator = nullptr;
+    init_info.CheckVkResultFn = nullptr;
+    ImGui_ImplVulkan_Init(&init_info, VK_NULL_HANDLE);
 
     auto t0 = std::chrono::steady_clock::now();
 
@@ -396,9 +469,9 @@ int main(){
         VkPipeline gfxPipeLocal = gfxPipe;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxPipeLocal);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxLayout, 0, 1, &dset, 0, nullptr);
-        struct { float size; uint32_t offset; } PCg{ 0.01f, 0 };
+        struct { float size; uint32_t offset; } PCg{ 0.005f, 0 };  // Smaller particles for better visibility
         vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
-        vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
+        vkCmdDraw(cmd, 4 * PARTICLE_COUNT, 1, 0, 0);  // 4 vertices per particle, no instancing
 
         vkCmdEndRendering(cmd);
 
