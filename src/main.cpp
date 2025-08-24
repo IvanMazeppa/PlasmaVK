@@ -86,7 +86,18 @@ static void recreate_swapchain(GLFWwindow* win,
                                std::vector<uint8_t>& firstUsePerImage,
                                VkExtent2D& extent);
 
-struct UIState;
+// Forward declarations
+struct UIState {
+    uint32_t particleCount = 50000;
+    float particleSize = 0.005f;
+    float gravityStrength = 0.1f;
+    float simulationSpeed = 1.0f;
+    float colorHue = 0.15f;        // Yellow-ish
+    float colorSaturation = 0.95f;
+    float colorBrightness = 1.0f;
+    bool needsReset = false;
+    bool showUI = true;
+};
 static void resetParticles(VmaAllocator allocator, Buffer& posSSBO, Buffer& velSSBO, const UIState& ui);
 static void renderUI(UIState& ui, float dt, uint32_t maxParticles);
 
@@ -216,17 +227,7 @@ int main(){
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
     // === UI State Variables ===
-    struct UIState {
-        uint32_t particleCount = 50000;
-        float particleSize = 0.005f;
-        float gravityStrength = 0.1f;
-        float simulationSpeed = 1.0f;
-        float colorHue = 0.15f;        // Yellow-ish
-        float colorSaturation = 0.95f;
-        float colorBrightness = 1.0f;
-        bool needsReset = false;
-        bool showUI = true;
-    } ui;
+    UIState ui;
 
     // === Particle buffers (SSBOs) ===
     const uint32_t MAX_PARTICLE_COUNT = 1000000;  // 1M max particles
@@ -407,21 +408,21 @@ int main(){
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     init_info.Allocator = nullptr;
     init_info.CheckVkResultFn = nullptr;
-    ImGui_ImplVulkan_Init(&init_info, VK_NULL_HANDLE);
+    ImGui_ImplVulkan_Init(&init_info);
     
     // Upload ImGui fonts
     VK_CHECK(vkResetCommandBuffer(cmd,0));
     VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
     beginInfo.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cmd, &beginInfo));
-    ImGui_ImplVulkan_CreateFontsTexture(cmd);
+    ImGui_ImplVulkan_CreateFontsTexture();
     VK_CHECK(vkEndCommandBuffer(cmd));
     VkSubmitInfo submitInfo{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
     submitInfo.commandBufferCount = 1;
     submitInfo.pCommandBuffers = &cmd;
     VK_CHECK(vkQueueSubmit(gfxQ, 1, &submitInfo, VK_NULL_HANDLE));
     VK_CHECK(vkDeviceWaitIdle(device));
-    ImGui_ImplVulkan_DestroyFontUploadObjects();
+    // Font objects are destroyed automatically
 
     auto t0 = std::chrono::steady_clock::now();
 
@@ -634,8 +635,13 @@ static void renderUI(UIState& ui, float dt, uint32_t maxParticles) {
     
     ImGui::Separator();
     
-    // Color controls
-    ImGui::ColorEdit3("Particle Color", &ui.colorHue); // Using as RGB for simplicity
+    // Color controls (using first component as red for simplicity)
+    float colorArray[3] = {ui.colorHue, ui.colorSaturation, ui.colorBrightness};
+    if (ImGui::ColorEdit3("Particle Color", colorArray)) {
+        ui.colorHue = colorArray[0];
+        ui.colorSaturation = colorArray[1]; 
+        ui.colorBrightness = colorArray[2];
+    }
     
     ImGui::Separator();
     
