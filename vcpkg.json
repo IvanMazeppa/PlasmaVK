@@ -9,7 +9,8 @@
     "glm",
     {
       "name": "imgui",
-      "features": [ "glfw-binding", "vulkan-binding" ]
+      "default-features": false,
+      "features": ["glfw-binding", "vulkan-binding", "docking-experimental"]
     },
     "volk",
     "vk-bootstrap",

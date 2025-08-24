@@ -123,6 +123,8 @@ int main(){
         auto r14 = ib14.set_app_name("plasma_vk")
                       .require_api_version(1,4,0)
                       .request_validation_layers(true)
+                      .enable_validation_layers(true)
+                      .enable_layer("VK_LAYER_KHRONOS_validation")
                       .use_default_debug_messenger()
                       .enable_extensions(extCount, exts)
                       .build();
@@ -136,6 +138,8 @@ int main(){
             auto r13 = ib13.set_app_name("plasma_vk")
                           .require_api_version(1,3,0)
                           .request_validation_layers(true)
+                          .enable_validation_layers(true)
+                          .enable_layer("VK_LAYER_KHRONOS_validation")
                           .use_default_debug_messenger()
                           .enable_extensions(extCount, exts)
                           .build();
@@ -306,36 +310,43 @@ int main(){
     VkDescriptorPool imguiPool; VK_CHECK(vkCreateDescriptorPool(device, &imguiPoolCI, nullptr, &imguiPool));
 
     // Pipelines
-    auto compBytes = load_spirv("shaders/particles.comp.spv");
+    auto compBytes = load_spirv("../shaders/particles.comp.spv");
     std::fprintf(stderr, "[INFO] Compute shader size: %zu bytes\n", compBytes.size() * sizeof(uint32_t));
     if (compBytes.empty()) {
         std::fprintf(stderr, "[ERROR] Failed to load compute shader SPIR-V\n");
         return 1;
     }
+    std::fprintf(stderr, "[INFO] Creating compute shader module...\n");
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
+    std::fprintf(stderr, "[INFO] Compute shader module created successfully\n");
     VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=12; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; // dt(4) + count(4) + gravity(4)
     VkPipelineLayoutCreateInfo plCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plCI.setLayoutCount=1; plCI.pSetLayouts=&setLayout; plCI.pushConstantRangeCount=1; plCI.pPushConstantRanges=&pcCompute;
     VkPipelineLayout compLayout; VK_CHECK(vkCreatePipelineLayout(device,&plCI,nullptr,&compLayout));
+    std::fprintf(stderr, "[INFO] Compute pipeline layout created\n");
     VkPipelineShaderStageCreateInfo cs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
     cs.stage = VK_SHADER_STAGE_COMPUTE_BIT; cs.module = compSM; cs.pName = "main";
     VkComputePipelineCreateInfo cpCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
     cpCI.stage = cs; cpCI.layout = compLayout;
+    std::fprintf(stderr, "[INFO] Creating compute pipeline...\n");
     VkPipeline compPipe; VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCI, nullptr, &compPipe));
+    std::fprintf(stderr, "[INFO] Compute pipeline created successfully\n");
 
-    auto vertBytes = load_spirv("shaders/particles_billboard.vert.spv");
-    auto fragBytes = load_spirv("shaders/particles_billboard.frag.spv");
+    auto vertBytes = load_spirv("../shaders/particles_billboard.vert.spv");
+    auto fragBytes = load_spirv("../shaders/particles_billboard.frag.spv");
     std::fprintf(stderr, "[INFO] Vertex shader size: %zu bytes\n", vertBytes.size() * sizeof(uint32_t));
     std::fprintf(stderr, "[INFO] Fragment shader size: %zu bytes\n", fragBytes.size() * sizeof(uint32_t));
     if (vertBytes.empty() || fragBytes.empty()) {
         std::fprintf(stderr, "[ERROR] Failed to load vertex/fragment shader SPIR-V\n");
         return 1;
     }
+    std::fprintf(stderr, "[INFO] Creating vertex/fragment shader modules...\n");
     VkShaderModule vertSM, fragSM;
     smCI.codeSize = vertBytes.size()*sizeof(uint32_t); smCI.pCode = vertBytes.data(); VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&vertSM));
     smCI.codeSize = fragBytes.size()*sizeof(uint32_t); smCI.pCode = fragBytes.data(); VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fragSM));
+    std::fprintf(stderr, "[INFO] Vertex/fragment shader modules created successfully\n");
     VkPushConstantRange pcGraphics{}; pcGraphics.offset=0; pcGraphics.size=8; pcGraphics.stageFlags=VK_SHADER_STAGE_VERTEX_BIT;
     VkPipelineLayoutCreateInfo gplCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     gplCI.setLayoutCount=1; gplCI.pSetLayouts=&setLayout; gplCI.pushConstantRangeCount=1; gplCI.pPushConstantRanges=&pcGraphics;
@@ -389,7 +400,9 @@ int main(){
     gpCI.pDynamicState = &ds;
     gpCI.layout = gfxLayout;
     gpCI.pNext = &renderInfo;
+    std::fprintf(stderr, "[INFO] Creating graphics pipeline...\n");
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
+    std::fprintf(stderr, "[INFO] Graphics pipeline created successfully\n");
 
     // === ImGui Render Pass (compatibility for ImGui with dynamic rendering) ===
     VkAttachmentDescription imguiAttachment{};
@@ -454,7 +467,9 @@ int main(){
     ImGui::StyleColorsDark();
     
     // Setup Platform/Renderer backends
+    std::fprintf(stderr, "[INFO] Initializing ImGui GLFW backend...\n");
     ImGui_ImplGlfw_InitForVulkan(win, true);
+    std::fprintf(stderr, "[INFO] Setting up ImGui Vulkan init info...\n");
     ImGui_ImplVulkan_InitInfo init_info = {};
     init_info.Instance = instance;
     init_info.PhysicalDevice = phys.physical_device;
@@ -470,7 +485,9 @@ int main(){
     init_info.Allocator = nullptr;
     init_info.CheckVkResultFn = nullptr;
     init_info.RenderPass = imguiRenderPass;  // Provide the render pass for ImGui
+    std::fprintf(stderr, "[INFO] Initializing ImGui Vulkan backend...\n");
     ImGui_ImplVulkan_Init(&init_info);
+    std::fprintf(stderr, "[INFO] ImGui Vulkan backend initialized successfully\n");
     
     // Upload ImGui fonts
     VK_CHECK(vkResetCommandBuffer(cmd,0));

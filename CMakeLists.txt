@@ -51,20 +51,9 @@ if (Vulkan_INCLUDE_DIRS)
 endif()
 
 # Linking
-# ImGui backends - check if we need to compile implementation files
-get_target_property(IMGUI_INCLUDE_DIR imgui::imgui INTERFACE_INCLUDE_DIRECTORIES)
-if(IMGUI_INCLUDE_DIR)
-    # Check for headers in main include directory
-    if(EXISTS "${IMGUI_INCLUDE_DIR}/imgui_impl_glfw.h")
-        message(STATUS "ImGui backend headers found in: ${IMGUI_INCLUDE_DIR}")
-        # vcpkg with features may include compiled backends in the library
-        # We'll add the implementation files manually if needed
-    else()
-        message(WARNING "ImGui backend headers not found")
-    endif()
-else()
-    message(WARNING "ImGui include directory not found")
-endif()
+# ImGui configuration - backends should be available via vcpkg features
+# The imgui package with glfw-binding and vulkan-binding features 
+# provides the backend headers in the include/backends directory
 
 target_link_libraries(plasma_vk PRIVATE
         Vulkan::Vulkan

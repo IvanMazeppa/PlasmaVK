@@ -1,6 +1,5 @@
 #version 460
 layout(location=0) out vec2 vUV;
-layout(location=1) out flat uint vIndex;
 
 layout(std430, binding=0) readonly buffer Positions { vec4 pos[]; };
 
@@ -27,7 +26,6 @@ void main(){
     // Create billboard quad
     vec2 corner = corners[cornerIndex];
     vUV = corner;  // Pass UV for fragment shader
-    vIndex = particleIndex;
     
     // Position vertex (particle position + billboard offset)
     gl_Position = vec4(particlePos.xy + corner * pc.size, particlePos.z, 1.0);

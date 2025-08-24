@@ -1,0 +1,1 @@
+API key for testing purposes: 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
