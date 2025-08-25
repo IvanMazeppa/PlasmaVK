@@ -89,6 +89,8 @@ set(SHADER_OUTPUTS
         ${SHADER_BIN_DIR}/particles_billboard.mesh.spv  # Milestone 2: mesh shader
         ${SHADER_BIN_DIR}/fullscreen.vert.spv           # Volumetric raymarching
         ${SHADER_BIN_DIR}/volume_raymarch.frag.spv      # Volumetric raymarching
+        ${SHADER_BIN_DIR}/wireframe.vert.spv            # Wireframe confinement volume
+        ${SHADER_BIN_DIR}/wireframe.frag.spv            # Wireframe confinement volume
 )
 
 # Try to find glslc in multiple locations
@@ -168,6 +170,22 @@ if (TARGET Vulkan::glslc OR GLSLC_EXECUTABLE)
             -o ${SHADER_BIN_DIR}/volume_raymarch.frag.spv
             DEPENDS ${SHADER_SRC_DIR}/volume_raymarch.frag
             COMMENT "Compiling volume_raymarch.frag (volumetric raymarching)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/wireframe.vert.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=vert
+            ${SHADER_SRC_DIR}/wireframe.vert
+            -o ${SHADER_BIN_DIR}/wireframe.vert.spv
+            DEPENDS ${SHADER_SRC_DIR}/wireframe.vert
+            COMMENT "Compiling wireframe.vert (wireframe confinement volume)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/wireframe.frag.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=frag
+            ${SHADER_SRC_DIR}/wireframe.frag
+            -o ${SHADER_BIN_DIR}/wireframe.frag.spv
+            DEPENDS ${SHADER_SRC_DIR}/wireframe.frag
+            COMMENT "Compiling wireframe.frag (wireframe confinement volume)"
             VERBATIM)
 
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})

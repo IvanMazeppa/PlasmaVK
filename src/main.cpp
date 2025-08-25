@@ -96,6 +96,38 @@ int main(){
     GLFWwindow* win = glfwCreateWindow(1280,720,"plasma_vk (compute+billboards)",nullptr,nullptr);
     if(!win){ std::fprintf(stderr,"GLFW window failed\n"); return 1; }
     glfwSetFramebufferSizeCallback(win, framebuffer_size_cb);
+    
+    // Global shape switching variables
+    static uint32_t* g_shapeType = nullptr;
+    static float* g_shapeParams = nullptr;
+    
+    // Keyboard callback for shape switching
+    auto key_callback = [](GLFWwindow* window, int key, int scancode, int action, int mods) {
+        if (action == GLFW_PRESS && g_shapeType && g_shapeParams) {
+            switch (key) {
+                case GLFW_KEY_1:
+                    *g_shapeType = 0; // Sphere
+                    g_shapeParams[0] = 2.0f; // radius
+                    std::printf("[Shape] Switched to SPHERE (radius=%.1f)\n", g_shapeParams[0]);
+                    break;
+                case GLFW_KEY_2: 
+                    *g_shapeType = 1; // Torus
+                    g_shapeParams[0] = 1.5f; // major radius
+                    g_shapeParams[1] = 0.5f; // minor radius
+                    std::printf("[Shape] Switched to TORUS (major=%.1f, minor=%.1f)\n", g_shapeParams[0], g_shapeParams[1]);
+                    break;
+                case GLFW_KEY_3:
+                    *g_shapeType = 2; // Cube
+                    g_shapeParams[0] = 1.8f; // half X
+                    g_shapeParams[1] = 1.8f; // half Y  
+                    g_shapeParams[2] = 1.8f; // half Z
+                    std::printf("[Shape] Switched to CUBE (half-extents=%.1f,%.1f,%.1f)\n", g_shapeParams[0], g_shapeParams[1], g_shapeParams[2]);
+                    break;
+            }
+        }
+    };
+    
+    glfwSetKeyCallback(win, key_callback);
 
     VK_CHECK(volkInitialize()); // loader + global funcs
     // WSI extensions from GLFW
@@ -174,9 +206,12 @@ int main(){
     VkPhysicalDeviceDynamicRenderingFeatures dyn{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
     dyn.dynamicRendering = VK_TRUE;
     dyn.pNext = &sync2;
-
+    
     vkb::DeviceBuilder db{ phys };
     db.add_pNext(&dyn);
+    
+    // TODO: Enable wireframe features later
+    // For now, disable line mode to get particles working
     // Mesh shader extension is enabled via features
     auto dev_ret = db.build();
     if(!dev_ret){ std::fprintf(stderr,"Device: %s\n", dev_ret.error().message().c_str()); return 1; }
@@ -316,7 +351,7 @@ int main(){
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
-    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=8; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=32; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
     VkPipelineLayoutCreateInfo plCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plCI.setLayoutCount=1; plCI.pSetLayouts=&setLayout; plCI.pushConstantRangeCount=1; plCI.pPushConstantRanges=&pcCompute;
     VkPipelineLayout compLayout; VK_CHECK(vkCreatePipelineLayout(device,&plCI,nullptr,&compLayout));
@@ -529,6 +564,202 @@ int main(){
     std::cout << "[Volumetric] Raymarching pipeline created successfully!\n";
     } // End of volume rendering if block
 
+    // ============ WIREFRAME RENDERING SETUP ============
+    // Generate wireframe geometry for sphere, torus, cube
+    std::vector<float> sphereVertices;
+    std::vector<uint16_t> sphereIndices;
+    std::vector<float> torusVertices;
+    std::vector<uint16_t> torusIndices;
+    std::vector<float> cubeVertices;
+    std::vector<uint16_t> cubeIndices;
+
+    // Generate sphere wireframe (3 circles in XY, XZ, YZ planes)
+    const int circleSegments = 32;
+    for (int plane = 0; plane < 3; plane++) {
+        uint16_t baseVertex = sphereVertices.size() / 3;
+        for (int i = 0; i < circleSegments; i++) {
+            float angle = 2.0f * M_PI * i / circleSegments;
+            float x = cos(angle), y = sin(angle), z = 0.0f;
+            
+            if (plane == 0) sphereVertices.insert(sphereVertices.end(), {x, y, z});      // XY plane
+            else if (plane == 1) sphereVertices.insert(sphereVertices.end(), {x, z, y}); // XZ plane  
+            else sphereVertices.insert(sphereVertices.end(), {z, x, y});                 // YZ plane
+            
+            sphereIndices.push_back(baseVertex + i);
+            sphereIndices.push_back(baseVertex + (i + 1) % circleSegments);
+        }
+    }
+
+    // Generate torus wireframe (parametric surface)
+    const int torusMajorSegs = 16;
+    const int torusMinorSegs = 8;
+    for (int i = 0; i < torusMajorSegs; i++) {
+        for (int j = 0; j < torusMinorSegs; j++) {
+            float u = 2.0f * M_PI * i / torusMajorSegs; // major angle
+            float v = 2.0f * M_PI * j / torusMinorSegs; // minor angle
+            torusVertices.insert(torusVertices.end(), {u, v, 0.0f}); // Store parametric coords
+        }
+    }
+    // Connect torus vertices in a grid
+    for (int i = 0; i < torusMajorSegs; i++) {
+        for (int j = 0; j < torusMinorSegs; j++) {
+            int curr = i * torusMinorSegs + j;
+            int nextI = ((i + 1) % torusMajorSegs) * torusMinorSegs + j;
+            int nextJ = i * torusMinorSegs + ((j + 1) % torusMinorSegs);
+            
+            torusIndices.insert(torusIndices.end(), {(uint16_t)curr, (uint16_t)nextI});
+            torusIndices.insert(torusIndices.end(), {(uint16_t)curr, (uint16_t)nextJ});
+        }
+    }
+
+    // Generate cube wireframe (8 vertices, 12 edges)  
+    cubeVertices = {
+        -1,-1,-1,  1,-1,-1,  1, 1,-1, -1, 1,-1,  // Bottom face
+        -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1   // Top face
+    };
+    cubeIndices = {
+        0u,1u, 1u,2u, 2u,3u, 3u,0u,  // Bottom edges
+        4u,5u, 5u,6u, 6u,7u, 7u,4u,  // Top edges  
+        0u,4u, 1u,5u, 2u,6u, 3u,7u   // Vertical edges
+    };
+
+    // Create wireframe vertex buffers
+    VmaAllocation sphereVBO_alloc, sphereIBO_alloc, torusVBO_alloc, torusIBO_alloc, cubeVBO_alloc, cubeIBO_alloc;
+    VkBuffer sphereVBO, sphereIBO, torusVBO, torusIBO, cubeVBO, cubeIBO;
+    
+    auto createWireframeBuffers = [&](const std::vector<float>& vertices, const std::vector<uint16_t>& indices,
+                                      VkBuffer& vbo, VmaAllocation& vbo_alloc, VkBuffer& ibo, VmaAllocation& ibo_alloc) {
+        VkBufferCreateInfo vbCI{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        vbCI.size = vertices.size() * sizeof(float);
+        vbCI.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        
+        VmaAllocationCreateInfo vmaCI{};
+        vmaCI.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+        
+        VK_CHECK(vmaCreateBuffer(allocator, &vbCI, &vmaCI, &vbo, &vbo_alloc, nullptr));
+        
+        void* data;
+        vmaMapMemory(allocator, vbo_alloc, &data);
+        memcpy(data, vertices.data(), vbCI.size);
+        vmaUnmapMemory(allocator, vbo_alloc);
+        
+        VkBufferCreateInfo ibCI{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        ibCI.size = indices.size() * sizeof(uint16_t);
+        ibCI.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        
+        VK_CHECK(vmaCreateBuffer(allocator, &ibCI, &vmaCI, &ibo, &ibo_alloc, nullptr));
+        
+        vmaMapMemory(allocator, ibo_alloc, &data);
+        memcpy(data, indices.data(), ibCI.size);
+        vmaUnmapMemory(allocator, ibo_alloc);
+    };
+    
+    createWireframeBuffers(sphereVertices, sphereIndices, sphereVBO, sphereVBO_alloc, sphereIBO, sphereIBO_alloc);
+    createWireframeBuffers(torusVertices, torusIndices, torusVBO, torusVBO_alloc, torusIBO, torusIBO_alloc);  
+    createWireframeBuffers(cubeVertices, cubeIndices, cubeVBO, cubeVBO_alloc, cubeIBO, cubeIBO_alloc);
+
+    // Create wireframe pipeline
+    auto wireVert = load_spirv("shaders/wireframe.vert.spv");
+    auto wireFrag = load_spirv("shaders/wireframe.frag.spv");
+    
+    VkShaderModuleCreateInfo wireVertSMCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    wireVertSMCI.codeSize = wireVert.size() * sizeof(uint32_t);
+    wireVertSMCI.pCode = wireVert.data();
+    VkShaderModule wireVertSM;
+    VK_CHECK(vkCreateShaderModule(device, &wireVertSMCI, nullptr, &wireVertSM));
+    
+    VkShaderModuleCreateInfo wireFragSMCI{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    wireFragSMCI.codeSize = wireFrag.size() * sizeof(uint32_t);
+    wireFragSMCI.pCode = wireFrag.data();
+    VkShaderModule wireFragSM;
+    VK_CHECK(vkCreateShaderModule(device, &wireFragSMCI, nullptr, &wireFragSM));
+    
+    VkPipelineShaderStageCreateInfo wireStages[2];
+    wireStages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    wireStages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    wireStages[0].module = wireVertSM;
+    wireStages[0].pName = "main";
+    wireStages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    wireStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    wireStages[1].module = wireFragSM;
+    wireStages[1].pName = "main";
+    
+    // Wireframe vertex input (position only)
+    VkVertexInputBindingDescription wireBinding{};
+    wireBinding.binding = 0;
+    wireBinding.stride = 3 * sizeof(float);
+    wireBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    
+    VkVertexInputAttributeDescription wireAttr{};
+    wireAttr.location = 0;
+    wireAttr.binding = 0;
+    wireAttr.format = VK_FORMAT_R32G32B32_SFLOAT;
+    wireAttr.offset = 0;
+    
+    VkPipelineVertexInputStateCreateInfo wireVI{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    wireVI.vertexBindingDescriptionCount = 1;
+    wireVI.pVertexBindingDescriptions = &wireBinding;
+    wireVI.vertexAttributeDescriptionCount = 1;
+    wireVI.pVertexAttributeDescriptions = &wireAttr;
+    
+    // Wireframe assembly (line list)
+    VkPipelineInputAssemblyStateCreateInfo wireIA{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    wireIA.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+    
+    // Wireframe rasterization (fill mode temporarily - TODO: fix features)
+    VkPipelineRasterizationStateCreateInfo wireRS{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    wireRS.polygonMode = VK_POLYGON_MODE_FILL; // Temporarily use fill instead of line
+    wireRS.cullMode = VK_CULL_MODE_NONE;
+    wireRS.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    wireRS.lineWidth = 1.0f; // Standard line width
+    
+    // Wireframe blend (alpha blending)
+    VkPipelineColorBlendAttachmentState wireBlend{};
+    wireBlend.blendEnable = VK_TRUE;
+    wireBlend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    wireBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    wireBlend.colorBlendOp = VK_BLEND_OP_ADD;
+    wireBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    wireBlend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    wireBlend.alphaBlendOp = VK_BLEND_OP_ADD;
+    wireBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    
+    VkPipelineColorBlendStateCreateInfo wireCB{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    wireCB.attachmentCount = 1;
+    wireCB.pAttachments = &wireBlend;
+    
+    // Wireframe pipeline layout (same MVP push constant as mesh shader)
+    VkPushConstantRange wirePCRange{};
+    wirePCRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    wirePCRange.offset = 0;
+    wirePCRange.size = sizeof(float) * 16 + sizeof(uint32_t) + sizeof(float) * 4; // mvp + shapeType + shapeParams
+    
+    VkPipelineLayoutCreateInfo wirePLCI{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    wirePLCI.pushConstantRangeCount = 1;
+    wirePLCI.pPushConstantRanges = &wirePCRange;
+    
+    VkPipelineLayout wireLayout;
+    VK_CHECK(vkCreatePipelineLayout(device, &wirePLCI, nullptr, &wireLayout));
+    
+    // Create wireframe graphics pipeline
+    VkGraphicsPipelineCreateInfo wirePipeCI{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    wirePipeCI.stageCount = 2;
+    wirePipeCI.pStages = wireStages;
+    wirePipeCI.pVertexInputState = &wireVI;
+    wirePipeCI.pInputAssemblyState = &wireIA;
+    wirePipeCI.pViewportState = &vp;
+    wirePipeCI.pRasterizationState = &wireRS;
+    wirePipeCI.pMultisampleState = &ms;
+    wirePipeCI.pColorBlendState = &wireCB;
+    wirePipeCI.pDynamicState = &ds;
+    wirePipeCI.layout = wireLayout;
+    wirePipeCI.pNext = &renderInfo;
+    
+    VkPipeline wirePipe;
+    VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &wirePipeCI, nullptr, &wirePipe));
+    std::cout << "[Wireframe] Pipeline created successfully!\n";
+    // ============ END WIREFRAME SETUP ============
+
     auto t0 = std::chrono::steady_clock::now();
     
     // FPS counter for Milestone 2 performance comparison
@@ -568,7 +799,20 @@ int main(){
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compLayout, 0, 1, &dset, 0, nullptr);
-        struct { float dt; uint32_t count; } PCc{ dt, PARTICLE_COUNT };
+        // Shape confinement parameters
+        static uint32_t shapeType = 0; // 0=sphere, 1=torus, 2=cube  
+        static float shapeParams[4] = {2.0f, 0.8f, 2.0f, 2.0f}; // sphere: radius=2.0
+        
+        // Connect to global keyboard callback pointers
+        g_shapeType = &shapeType;
+        g_shapeParams = shapeParams;
+        
+        struct { 
+            float dt; 
+            uint32_t count; 
+            uint32_t shapeType;
+            float shapeParams[4];
+        } PCc{ dt, PARTICLE_COUNT, shapeType, {shapeParams[0], shapeParams[1], shapeParams[2], shapeParams[3]} };
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
         uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
         static bool loggedOnceCompute = false;
@@ -747,6 +991,50 @@ int main(){
             meshPC.viewport[0] = (float)extent.width;
             meshPC.viewport[1] = (float)extent.height;
 
+            // Render wireframe confinement volume FIRST
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipe);
+                
+                struct {
+                    float mvp[16];
+                    uint32_t shapeType;
+                    float shapeParams[4];
+                } wirePC;
+                
+                // Copy MVP matrix
+                memcpy(wirePC.mvp, meshPC.mvp, sizeof(float) * 16);
+                wirePC.shapeType = shapeType;
+                memcpy(wirePC.shapeParams, shapeParams, sizeof(float) * 4);
+                
+                vkCmdPushConstants(cmd, wireLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(wirePC), &wirePC);
+                
+                VkBuffer currentVBO;
+                VkBuffer currentIBO;
+                uint32_t indexCount;
+                
+                if (shapeType == 0) {
+                    currentVBO = sphereVBO;
+                    currentIBO = sphereIBO;
+                    indexCount = sphereIndices.size();
+                } else if (shapeType == 1) {
+                    currentVBO = torusVBO;
+                    currentIBO = torusIBO;
+                    indexCount = torusIndices.size();
+                } else {
+                    currentVBO = cubeVBO;
+                    currentIBO = cubeIBO;
+                    indexCount = cubeIndices.size();
+                }
+                
+                VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &currentVBO, &offset);
+                vkCmdBindIndexBuffer(cmd, currentIBO, 0, VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
+            }
+
+            // NOW bind mesh shader pipeline and draw particles
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshLayout, 0, 1, &dset, 0, nullptr);
             vkCmdPushConstants(cmd, meshLayout, VK_SHADER_STAGE_MESH_BIT_EXT, 0, sizeof(meshPC), &meshPC);
 
             // Dispatch mesh shader workgroups (32 particles per workgroup)
