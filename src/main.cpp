@@ -308,6 +308,14 @@ int main(){
     VkPipelineShaderStageCreateInfo fs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
     fs.stage=VK_SHADER_STAGE_FRAGMENT_BIT; fs.module=fragSM; fs.pName="main";
     VkPipelineShaderStageCreateInfo stages[2] = {vs,fs};
+    
+    // Empty vertex input state (procedural vertex generation in shader)
+    VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    vi.vertexBindingDescriptionCount = 0;
+    vi.pVertexBindingDescriptions = nullptr;
+    vi.vertexAttributeDescriptionCount = 0; 
+    vi.pVertexAttributeDescriptions = nullptr;
+    
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -334,6 +342,7 @@ int main(){
     renderInfo.colorAttachmentCount = 1; renderInfo.pColorAttachmentFormats = &swapFormat;
     VkGraphicsPipelineCreateInfo gpCI{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     gpCI.stageCount = 2; gpCI.pStages = stages;
+    gpCI.pVertexInputState = &vi;
     gpCI.pInputAssemblyState = &ia;
     gpCI.pViewportState = &vp;
     gpCI.pRasterizationState = &rs;
