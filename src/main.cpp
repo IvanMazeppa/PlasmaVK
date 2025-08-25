@@ -452,11 +452,10 @@ int main(){
     if(enableVolumeRendering) {
         auto fullscreenVertBytes = load_spirv("shaders/fullscreen.vert.spv");
         auto volumeFragBytes = load_spirv("shaders/volume_raymarch.frag.spv");
-    VkShaderModule fullscreenVertSM, volumeFragSM;
-    smCI.codeSize = fullscreenVertBytes.size()*sizeof(uint32_t); smCI.pCode = fullscreenVertBytes.data(); 
-    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fullscreenVertSM));
-    smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
-    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
+        smCI.codeSize = fullscreenVertBytes.size()*sizeof(uint32_t); smCI.pCode = fullscreenVertBytes.data(); 
+        VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fullscreenVertSM));
+        smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
+        VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
     
     // Volume pipeline layout with larger push constants for camera matrix
     VkPushConstantRange pcVolume{};
@@ -470,6 +469,10 @@ int main(){
     volumeLayoutCI.pushConstantRangeCount = 1;
     volumeLayoutCI.pPushConstantRanges = &pcVolume;
     VK_CHECK(vkCreatePipelineLayout(device, &volumeLayoutCI, nullptr, &volumeLayout));
+    
+    // Debug logging as suggested by GPT-5
+    assert(volumeLayout != VK_NULL_HANDLE);
+    std::printf("[Volumetric] layout=%p (created)\n", (void*)volumeLayout);
     
     // Volume shader stages
     VkPipelineShaderStageCreateInfo volumeVS{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
@@ -551,13 +554,18 @@ int main(){
         struct { float dt; uint32_t count; } PCc{ dt, PARTICLE_COUNT };
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
         uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
+        static bool loggedOnceCompute = false;
+        if (!loggedOnceCompute) {
+            std::printf("[Compute] Dispatching %u groups, dt=%f\n", groups, dt);
+            loggedOnceCompute = true;
+        }
         vkCmdDispatch(cmd, groups, 1, 1);
 
-        // SSBO write -> vertex read
+        // SSBO write -> mesh shader read (FIXED!)
         VkMemoryBarrier2 mem{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         mem.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         mem.srcAccessMask= VK_ACCESS_2_SHADER_WRITE_BIT;
-        mem.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        mem.dstStageMask = VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;  // Use mesh shader, not vertex!
         mem.dstAccessMask= VK_ACCESS_2_SHADER_READ_BIT;
         VkDependencyInfo depC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
         depC.memoryBarrierCount=1; depC.pMemoryBarriers=&mem;
@@ -599,8 +607,9 @@ int main(){
 
         // Render volumetric effects first (background layer)
         if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
+            
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
         
         // Push constants for volume rendering
         struct {
@@ -673,25 +682,37 @@ int main(){
             viewMatrix[8] = -sin(-meshRotationAngle); viewMatrix[10] = cos(-meshRotationAngle); // Z axis
             viewMatrix[12] = -camX; viewMatrix[13] = -camY; viewMatrix[14] = -camZ; viewMatrix[15] = 1; // Translation
             
-            // Create proper MVP matrix
-            // For simplicity, let's use a basic orthographic projection that shows particles
+            // Create proper MVP matrix - fix the collapsed matrix issue!
             memset(meshPC.mvp, 0, sizeof(meshPC.mvp));
             
-            // Proper scale - particles are in -1 to 1 range, scale them appropriately
-            float scale = 0.5f; // Much smaller scale
-            
-            meshPC.mvp[0] = scale;   // X scale
-            meshPC.mvp[5] = scale;   // Y scale  
-            meshPC.mvp[10] = 1.0f;   // Z scale
-            meshPC.mvp[15] = 1.0f;   // W
-            
-            // Add rotation with proper scale
+            // Create a proper 4x4 rotation + scale matrix
+            float scale = 0.8f; // Scale particles to be visible but not too large
             float cosR = cos(meshRotationAngle);
             float sinR = sin(meshRotationAngle);
-            meshPC.mvp[0] = scale * cosR;
-            meshPC.mvp[2] = scale * sinR;
-            meshPC.mvp[8] = -scale * sinR;
-            meshPC.mvp[10] = scale * cosR;
+            
+            // Row 0: X axis (cosR, 0, sinR, 0)
+            meshPC.mvp[0] = scale * cosR;   // X.x
+            meshPC.mvp[1] = 0.0f;           // X.y  
+            meshPC.mvp[2] = scale * sinR;   // X.z
+            meshPC.mvp[3] = 0.0f;           // X.w
+            
+            // Row 1: Y axis (0, 1, 0, 0) 
+            meshPC.mvp[4] = 0.0f;           // Y.x
+            meshPC.mvp[5] = scale;          // Y.y (no Y rotation, keep upright)
+            meshPC.mvp[6] = 0.0f;           // Y.z
+            meshPC.mvp[7] = 0.0f;           // Y.w
+            
+            // Row 2: Z axis (-sinR, 0, cosR, 0)
+            meshPC.mvp[8] = -scale * sinR;  // Z.x
+            meshPC.mvp[9] = 0.0f;           // Z.y
+            meshPC.mvp[10] = scale * cosR;  // Z.z  
+            meshPC.mvp[11] = 0.0f;          // Z.w
+            
+            // Row 3: Translation (0, 0, 0, 1)
+            meshPC.mvp[12] = 0.0f;          // Translation X
+            meshPC.mvp[13] = 0.0f;          // Translation Y
+            meshPC.mvp[14] = 0.0f;          // Translation Z
+            meshPC.mvp[15] = 1.0f;          // W (homogeneous)
             
             meshPC.viewport[0] = (float)extent.width;
             meshPC.viewport[1] = (float)extent.height;
@@ -700,6 +721,11 @@ int main(){
             
             // Dispatch mesh shader workgroups (32 particles per workgroup)
             uint32_t workgroupCount = (PARTICLE_COUNT + 31) / 32;
+            static bool loggedOnce = false;
+            if (!loggedOnce) {
+                std::printf("[Mesh] Dispatching %u workgroups for %u particles\n", workgroupCount, PARTICLE_COUNT);
+                loggedOnce = true;
+            }
             vkCmdDrawMeshTasksEXT(cmd, workgroupCount, 1, 1);
         } else {
             // Fallback to vertex shader pipeline
