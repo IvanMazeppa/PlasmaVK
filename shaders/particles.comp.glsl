@@ -1,24 +1,34 @@
 #version 460
-layout(location = 0) in vec2 vUV;
-layout(location = 0) out vec4 outColor;
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) buffer Positions { vec4 pos[]; };
+layout(std430, binding = 1) buffer Velocities { vec4 vel[]; };
+
+layout(push_constant) uniform PC {
+    float dt;
+    uint  count;
+} pc;
 
 void main() {
-    // Distance from center of billboard
-    vec2 centerOffset = vUV - 0.5;
-    float r = length(centerOffset);
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
 
-    // Soft circular falloff
-    float alpha = smoothstep(0.5, 0.35, r); // Sharper edge for better visibility
+    // Get position and velocity in 3D
+    vec3 p = pos[i].xyz;
+    vec3 v = vel[i].xyz;
 
-    // Discard fragments outside circle (performance optimization)
-    if (alpha < 0.01) discard;
+    // Update position with velocity
+    p += v * pc.dt;
 
-    // Slight color variation based on position for visual interest
-    vec3 particleColor = vec3(1.0, 0.95, 0.2); // Base yellow
+    // Apply damping
+    v *= 0.999;
 
-    // Add subtle glow effect
-    float glow = exp(-r * 4.0) * 0.3;
-    particleColor += vec3(glow, glow * 0.8, 0.0);
+    // Wrap positions in 3D space (box boundary)
+    p.x = mod(p.x + 2.0, 4.0) - 2.0;  // Wrap X in [-2, 2]
+    p.y = mod(p.y + 2.0, 4.0) - 2.0;  // Wrap Y in [-2, 2]
+    p.z = mod(p.z + 2.0, 4.0) - 2.0;  // Wrap Z in [-2, 2]
 
-    outColor = vec4(particleColor, alpha);
+    // Store updated values
+    pos[i] = vec4(p, 1.0);
+    vel[i] = vec4(v, 0.0);
 }
