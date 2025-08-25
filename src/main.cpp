@@ -138,11 +138,23 @@ int main(){
     if(!phys_ret){ std::fprintf(stderr,"PhysicalDevice: %s\n", phys_ret.error().message().c_str()); return 1; }
     vkb::PhysicalDevice phys = phys_ret.value();
 
+    // Milestone 1: Enable descriptor indexing for bindless descriptors
+    VkPhysicalDeviceDescriptorIndexingFeatures descIndexing{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES };
+    descIndexing.descriptorBindingPartiallyBound = VK_TRUE;
+    descIndexing.descriptorBindingVariableDescriptorCount = VK_TRUE; 
+    descIndexing.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+    descIndexing.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+    descIndexing.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+    descIndexing.runtimeDescriptorArray = VK_TRUE;
+    
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
     timeline.timelineSemaphore = VK_TRUE;
+    timeline.pNext = &descIndexing;
+    
     VkPhysicalDeviceSynchronization2Features sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES };
     sync2.synchronization2 = VK_TRUE;
     sync2.pNext = &timeline;
+    
     VkPhysicalDeviceDynamicRenderingFeatures dyn{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
     dyn.dynamicRendering = VK_TRUE;
     dyn.pNext = &sync2;
@@ -223,13 +235,13 @@ int main(){
     VK_CHECK(vmaCreateAllocator(&vmai, &allocator));            // one call only
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
-    // === Particle buffers (SSBOs) ===
-    const uint32_t PARTICLE_COUNT = 50000;
-    const VkDeviceSize BUF_BYTES  = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per particle
+    // === Milestone 1: Production-grade particle system (1M particles) ===
+    const uint32_t PARTICLE_COUNT = 1000000; // 1M particles for 4060 Ti performance target
+    const VkDeviceSize BUF_BYTES = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per buffer
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
 
-    // Seed data
+    // Initialize 1M particles (persistent-mapped staging for efficiency)
     {
         std::mt19937 rng(42);
         std::uniform_real_distribution<float> U(-0.9f, 0.9f);
@@ -240,8 +252,9 @@ int main(){
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
         for(uint32_t i=0;i<PARTICLE_COUNT;i++){ v[4*i+0]=V(rng); v[4*i+1]=V(rng); v[4*i+2]=0.0f; v[4*i+3]=0.0f; }
         vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
+        std::printf("Initialized %u particles (%.1f MB total)\n", 
+                   PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f));
     }
-
     // Descriptors: set 0 => binding 0 pos SSBO, binding 1 vel SSBO
     VkDescriptorSetLayoutBinding b0{}; b0.binding=0; b0.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b0.descriptorCount=1; b0.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorSetLayoutBinding b1=b0; b1.binding=1;
@@ -261,7 +274,7 @@ int main(){
     std::array<VkWriteDescriptorSet,2> writes{};
     writes[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &posInfo, nullptr };
     writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &velInfo, nullptr };
-    vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr); // 5 args; copies=0. :contentReference[oaicite:6]{index=6}
+    vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
 
     // Pipelines
     auto compBytes = load_spirv("shaders/particles.comp.spv");
