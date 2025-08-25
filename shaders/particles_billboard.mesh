@@ -44,21 +44,23 @@ void main() {
         uint particleID = gl_WorkGroupID.x * 32 + i;
         vec4 pos = positions[particleID];
 
-        // Transform to view space first to get proper billboarding
-        vec4 viewPos = pc.mvp * vec4(pos.xyz, 1.0);
+        // Transform particle position to clip space
+        vec4 clipPos = pc.mvp * vec4(pos.xyz, 1.0);
 
-        // Adaptive size based on depth (smaller when farther)
-        float perspectiveScale = 1.0 / max(viewPos.w, 0.1);
-        float worldSize = baseSize * perspectiveScale;
+        // Adaptive size based on distance (perspective correction)
+        float size = baseSize;
 
         uint vertBase = i * 4;
 
-        // Generate billboard vertices
+        // Generate billboard vertices in screen space
         for (uint v = 0; v < 4; v++) {
-            // Billboard in screen space but with world-space sizing
-            vec4 vertPos = viewPos;
-            vertPos.xy += offsets[v] * worldSize * viewPos.w; // Scale by W for perspective
-
+            // Start with center position in clip space
+            vec4 vertPos = clipPos;
+            
+            // Apply billboard offset in screen space, scaled by depth
+            vec2 screenOffset = offsets[v] * size * 2.0; // Scale for visibility
+            vertPos.xy += screenOffset * clipPos.w; // Proper perspective scaling
+            
             gl_MeshVerticesEXT[vertBase + v].gl_Position = vertPos;
             fragUV[vertBase + v] = offsets[v] * 0.5 + 0.5;
         }

@@ -29,7 +29,11 @@
       "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-debug-visual-studio --target shaders)",
       "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-release --target shaders)",
       "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-release --target plasma_vk)",
-      "Bash(/mnt/c/VulkanSDK/1.3.296.0/Bin/glslc.exe -fshader-stage=vert fullscreen.vert -o fullscreen.vert.spv)"
+      "Bash(/mnt/c/VulkanSDK/1.3.296.0/Bin/glslc.exe -fshader-stage=vert fullscreen.vert -o fullscreen.vert.spv)",
+      "Bash(/mnt/c/VulkanSDK/1.3.296.0/Bin/glslc.exe -fshader-stage=mesh --target-spv=spv1.5 shaders/particles_billboard.mesh -o shaders/particles_billboard.mesh.spv)",
+      "Read(//mnt/c/**)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-debug-visual-studio --target shaders)",
+      "Bash(find:*)"
     ],
     "deny": [],
     "ask": []
