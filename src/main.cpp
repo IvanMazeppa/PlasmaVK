@@ -138,8 +138,11 @@ int main(){
     if(!phys_ret){ std::fprintf(stderr,"PhysicalDevice: %s\n", phys_ret.error().message().c_str()); return 1; }
     vkb::PhysicalDevice phys = phys_ret.value();
 
+    VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+    timeline.timelineSemaphore = VK_TRUE;
     VkPhysicalDeviceSynchronization2Features sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES };
     sync2.synchronization2 = VK_TRUE;
+    sync2.pNext = &timeline;
     VkPhysicalDeviceDynamicRenderingFeatures dyn{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES };
     dyn.dynamicRendering = VK_TRUE;
     dyn.pNext = &sync2;
@@ -169,7 +172,22 @@ int main(){
     std::vector<VkImage> images     = vksc.get_images().value();
     std::vector<VkImageView> imageViews = vksc.get_image_views().value();
 
-    // Per-image semaphores (fixes present semaphore reuse warning)
+    // Timeline semaphores for graphics and compute domains (Milestone 0)
+    VkSemaphoreTypeCreateInfo timelineTypeInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO };
+    timelineTypeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    timelineTypeInfo.initialValue = 0;
+    
+    VkSemaphoreCreateInfo timelineSemCI{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    timelineSemCI.pNext = &timelineTypeInfo;
+    
+    VkSemaphore gfxTimelineSem, computeTimelineSem;
+    VK_CHECK(vkCreateSemaphore(device, &timelineSemCI, nullptr, &gfxTimelineSem));
+    VK_CHECK(vkCreateSemaphore(device, &timelineSemCI, nullptr, &computeTimelineSem));
+    
+    uint64_t gfxTimelineValue = 1;
+    uint64_t computeTimelineValue = 1;
+    
+    // Binary semaphores for swapchain (still needed for present)
     std::vector<VkSemaphore> renderDonePerImage(images.size(), VK_NULL_HANDLE);
     { VkSemaphoreCreateInfo ci{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
       for(size_t i=0;i<renderDonePerImage.size();++i) VK_CHECK(vkCreateSemaphore(device,&ci,nullptr,&renderDonePerImage[i])); }
@@ -414,13 +432,36 @@ int main(){
 
         VK_CHECK(vkEndCommandBuffer(cmd));
 
+        // Modern VkSubmitInfo2 with timeline semaphores (Milestone 0)
         VkSemaphore renderSem = renderDonePerImage[idx];
-        VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        VkSubmitInfo submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO };
-        submit.waitSemaphoreCount=1; submit.pWaitSemaphores=&acquireSem; submit.pWaitDstStageMask=&waitStage;
-        submit.commandBufferCount=1; submit.pCommandBuffers=&cmd;
-        submit.signalSemaphoreCount=1; submit.pSignalSemaphores=&renderSem;
-        VK_CHECK(vkQueueSubmit(gfxQ,1,&submit,inFlight));
+        
+        VkSemaphoreSubmitInfo waitSemInfo{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        waitSemInfo.semaphore = acquireSem;
+        waitSemInfo.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        
+        VkCommandBufferSubmitInfo cmdSubmitInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+        cmdSubmitInfo.commandBuffer = cmd;
+        
+        VkSemaphoreSubmitInfo signalSemInfo[2] = {};
+        signalSemInfo[0] = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        signalSemInfo[0].semaphore = renderSem;
+        signalSemInfo[0].stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        
+        signalSemInfo[1] = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+        signalSemInfo[1].semaphore = gfxTimelineSem;
+        signalSemInfo[1].value = gfxTimelineValue;
+        signalSemInfo[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        
+        VkSubmitInfo2 submit2{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+        submit2.waitSemaphoreInfoCount = 1;
+        submit2.pWaitSemaphoreInfos = &waitSemInfo;
+        submit2.commandBufferInfoCount = 1;
+        submit2.pCommandBufferInfos = &cmdSubmitInfo;
+        submit2.signalSemaphoreInfoCount = 2;
+        submit2.pSignalSemaphoreInfos = signalSemInfo;
+        
+        VK_CHECK(vkQueueSubmit2(gfxQ, 1, &submit2, inFlight));
+        gfxTimelineValue++;
 
         VkPresentInfoKHR present{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
         present.waitSemaphoreCount=1; present.pWaitSemaphores=&renderSem;
@@ -431,6 +472,11 @@ int main(){
 
     // Cleanup
     vkDeviceWaitIdle(device);
+    
+    // Clean up timeline semaphores
+    vkDestroySemaphore(device, gfxTimelineSem, nullptr);
+    vkDestroySemaphore(device, computeTimelineSem, nullptr);
+    
     destroy_buffer(allocator, posSSBO);
     destroy_buffer(allocator, velSSBO);
     vmaDestroyAllocator(allocator);

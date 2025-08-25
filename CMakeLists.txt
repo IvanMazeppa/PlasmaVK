@@ -67,11 +67,12 @@ else()
 endif()
 
 # ------------------------------------------------------------------------------
-# Shader build pipeline
+# Robust shader build pipeline - Milestone 0 requirement
 # ------------------------------------------------------------------------------
 
 set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
-set(SHADER_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/_shaders)  # <- different from runtime dir
+set(SHADER_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/_shaders)
+set(SHADER_RUNTIME_DIR $<TARGET_FILE_DIR:plasma_vk>/shaders)
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
 # Outputs we expect to produce/copy
@@ -81,52 +82,92 @@ set(SHADER_OUTPUTS
         ${SHADER_BIN_DIR}/particles_billboard.frag.spv
 )
 
-# Prefer the SDK glslc if CMake can find it (FindVulkan exposes Vulkan::glslc)
-if (TARGET Vulkan::glslc)
+# Try to find glslc in multiple locations
+find_program(GLSLC_EXECUTABLE 
+    NAMES glslc glslc.exe
+    PATHS 
+        ${Vulkan_GLSLC_EXECUTABLE}
+        $ENV{VULKAN_SDK}/Bin
+        $ENV{VULKAN_SDK}/bin
+        /usr/bin
+        /usr/local/bin
+        "C:/VulkanSDK/*/Bin"
+    DOC "Path to glslc executable"
+)
+
+if(GLSLC_EXECUTABLE)
+    message(STATUS "Found glslc: ${GLSLC_EXECUTABLE}")
+else()
+    message(STATUS "glslc not found - will use fallback method")
+endif()
+
+# Use glslc if available, with robust fallback
+if (TARGET Vulkan::glslc OR GLSLC_EXECUTABLE)
+    # Determine which glslc to use
+    if (TARGET Vulkan::glslc)
+        set(GLSLC_CMD Vulkan::glslc)
+        message(STATUS "Using Vulkan::glslc target for shader compilation")
+    else()
+        set(GLSLC_CMD ${GLSLC_EXECUTABLE})
+        message(STATUS "Using found glslc executable: ${GLSLC_EXECUTABLE}")
+    endif()
+
+    # Compile shaders with dependency tracking
     add_custom_command(OUTPUT ${SHADER_BIN_DIR}/particles.comp.spv
-            COMMAND Vulkan::glslc -fshader-stage=compute
+            COMMAND ${GLSLC_CMD} -fshader-stage=compute
             ${SHADER_SRC_DIR}/particles.comp.glsl
             -o ${SHADER_BIN_DIR}/particles.comp.spv
             DEPENDS ${SHADER_SRC_DIR}/particles.comp.glsl
+            COMMENT "Compiling particles.comp.glsl"
             VERBATIM)
 
     add_custom_command(OUTPUT ${SHADER_BIN_DIR}/particles_billboard.vert.spv
-            COMMAND Vulkan::glslc -fshader-stage=vert
+            COMMAND ${GLSLC_CMD} -fshader-stage=vert
             ${SHADER_SRC_DIR}/particles_billboard.vert
             -o ${SHADER_BIN_DIR}/particles_billboard.vert.spv
             DEPENDS ${SHADER_SRC_DIR}/particles_billboard.vert
+            COMMENT "Compiling particles_billboard.vert"
             VERBATIM)
 
     add_custom_command(OUTPUT ${SHADER_BIN_DIR}/particles_billboard.frag.spv
-            COMMAND Vulkan::glslc -fshader-stage=frag
+            COMMAND ${GLSLC_CMD} -fshader-stage=frag
             ${SHADER_SRC_DIR}/particles_billboard.frag
             -o ${SHADER_BIN_DIR}/particles_billboard.frag.spv
             DEPENDS ${SHADER_SRC_DIR}/particles_billboard.frag
+            COMMENT "Compiling particles_billboard.frag"
             VERBATIM)
 
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})
+    message(STATUS "Shader compilation target created")
 else()
     # Fallback: copy prebuilt .spv from source tree (if you checked them in)
     file(GLOB PREBUILT_SPV ${SHADER_SRC_DIR}/*.spv)
-    add_custom_target(shaders ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_BIN_DIR}
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PREBUILT_SPV} ${SHADER_BIN_DIR}
-            BYPRODUCTS ${SHADER_OUTPUTS}
-            COMMENT "Vulkan::glslc not found; copying prebuilt .spv files."
-            VERBATIM)
+    if (PREBUILT_SPV)
+        add_custom_target(shaders ALL
+                COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_BIN_DIR}
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PREBUILT_SPV} ${SHADER_BIN_DIR}
+                BYPRODUCTS ${SHADER_OUTPUTS}
+                COMMENT "No glslc found; copying prebuilt .spv files from source"
+                VERBATIM)
+        message(STATUS "Using prebuilt shaders from source directory")
+    else()
+        message(FATAL_ERROR "No glslc compiler found and no prebuilt .spv files available!")
+    endif()
 endif()
 
 # Ensure shaders are built before the exe
 add_dependencies(plasma_vk shaders)
 
-# Stage next to the exe and define SHADER_DIR for runtime loading
+# Stage fresh shaders next to exe on every build (Milestone 0 requirement)
 add_custom_command(TARGET plasma_vk POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:plasma_vk>/shaders
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
         ${SHADER_OUTPUTS}
         $<TARGET_FILE_DIR:plasma_vk>/shaders
+        COMMENT "Copying fresh .spv files to runtime directory"
         VERBATIM)
 
+# Define shader directory for runtime loading
 target_compile_definitions(plasma_vk PRIVATE
         SHADER_DIR=\"$<TARGET_FILE_DIR:plasma_vk>/shaders\")
 

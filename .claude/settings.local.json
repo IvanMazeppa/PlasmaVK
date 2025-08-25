@@ -10,7 +10,21 @@
       "Bash(git remote set-url:*)",
       "Bash(git rm:*)",
       "Bash(git commit:*)",
-      "Bash(git config:*)"
+      "Bash(git config:*)",
+      "Bash(cmake:*)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-debug-visual-studio --target plasma_vk)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" .. -DCMAKE_TOOLCHAIN_FILE=E:/vcpkg/vcpkg/scripts/buildsystems/vcpkg.cmake -G Ninja)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build . --target plasma_vk)",
+      "mcp__ide__getDiagnostics",
+      "Bash(mkdir:*)",
+      "Bash(glslc:*)",
+      "Bash(\"/mnt/c/VulkanSDK/1.3.296.0/Bin/glslc.exe\" -fshader-stage=compute shaders/particles.comp.glsl -o cmake-build-debug-visual-studio/shaders/particles.comp.spv)",
+      "Read(//mnt/c/**)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build . --target shaders)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" .. -G Ninja)",
+      "Read(//mnt/c/**)",
+      "Bash(grep:*)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build .)"
     ],
     "deny": [],
     "ask": []
