@@ -6,8 +6,7 @@
 //  - Remove duplicate vmaCreateAllocator() call.
 //  - Keep dynamic rendering + sync2 feature chain.
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+// Note: windows.h temporarily removed for WSL build compatibility
 
 #define VK_NO_PROTOTYPES
 #include <volk.h>
