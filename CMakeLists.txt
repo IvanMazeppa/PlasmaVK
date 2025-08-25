@@ -31,11 +31,17 @@ add_executable(plasma_vk
         src/vma_impl.cpp      # defines VMA_IMPLEMENTATION (and only here)
 )
 
-# Win32 + safer Windows headers
-target_compile_definitions(plasma_vk PRIVATE
-        VK_USE_PLATFORM_WIN32_KHR
-        NOMINMAX
-)
+# Platform-specific compile definitions
+if(WIN32)
+    target_compile_definitions(plasma_vk PRIVATE
+            VK_USE_PLATFORM_WIN32_KHR
+            NOMINMAX
+    )
+elseif(UNIX AND NOT APPLE)
+    target_compile_definitions(plasma_vk PRIVATE
+            VK_USE_PLATFORM_XCB_KHR  # or VK_USE_PLATFORM_WAYLAND_KHR
+    )
+endif()
 
 # Include Vulkan SDK headers (for FindVulkan)
 target_include_directories(plasma_vk PRIVATE ${Vulkan_INCLUDE_DIRS})
