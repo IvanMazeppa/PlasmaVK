@@ -258,18 +258,35 @@ int main(){
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
 
-    // Initialize 1M particles (persistent-mapped staging for efficiency)
+    // Initialize 1M particles with better 3D distribution
     {
         std::mt19937 rng(42);
-        std::uniform_real_distribution<float> U(-0.9f, 0.9f);
-        std::uniform_real_distribution<float> V(-0.05f, 0.05f);
+        std::uniform_real_distribution<float> U(-2.0f, 2.0f);  // Wider range for X
+        std::uniform_real_distribution<float> V(-2.0f, 2.0f);  // Wider range for Y
+        std::uniform_real_distribution<float> W(-2.0f, 2.0f);  // Add Z distribution!
+        std::uniform_real_distribution<float> Speed(-0.2f, 0.2f); // Velocity range
+
         float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
-        for(uint32_t i=0;i<PARTICLE_COUNT;i++){ p[4*i+0]=U(rng); p[4*i+1]=U(rng); p[4*i+2]=0.0f; p[4*i+3]=1.0f; }
-        vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
-        for(uint32_t i=0;i<PARTICLE_COUNT;i++){ v[4*i+0]=V(rng); v[4*i+1]=V(rng); v[4*i+2]=0.0f; v[4*i+3]=0.0f; }
+
+        for(uint32_t i = 0; i < PARTICLE_COUNT; i++) {
+            // Position in 3D space (not just 2D!)
+            p[4*i + 0] = U(rng);  // X position
+            p[4*i + 1] = V(rng);  // Y position
+            p[4*i + 2] = W(rng);  // Z position (was 0.0f before!)
+            p[4*i + 3] = 1.0f;    // W component
+
+            // Velocity in 3D space
+            v[4*i + 0] = Speed(rng);  // X velocity
+            v[4*i + 1] = Speed(rng);  // Y velocity
+            v[4*i + 2] = Speed(rng);  // Z velocity (add movement in Z!)
+            v[4*i + 3] = 0.0f;       // W component
+        }
+
+        vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
         vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
-        std::printf("Initialized %u particles (%.1f MB total)\n", 
+
+        std::printf("Initialized %u particles (%.1f MB total) in 3D space\n",
                    PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f));
     }
     // Descriptors: set 0 => binding 0 pos SSBO, binding 1 vel SSBO
@@ -452,11 +469,10 @@ int main(){
     if(enableVolumeRendering) {
         auto fullscreenVertBytes = load_spirv("shaders/fullscreen.vert.spv");
         auto volumeFragBytes = load_spirv("shaders/volume_raymarch.frag.spv");
-    VkShaderModule fullscreenVertSM, volumeFragSM;
-    smCI.codeSize = fullscreenVertBytes.size()*sizeof(uint32_t); smCI.pCode = fullscreenVertBytes.data(); 
-    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fullscreenVertSM));
-    smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
-    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
+        smCI.codeSize = fullscreenVertBytes.size()*sizeof(uint32_t); smCI.pCode = fullscreenVertBytes.data(); 
+        VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fullscreenVertSM));
+        smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
+        VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
     
     // Volume pipeline layout with larger push constants for camera matrix
     VkPushConstantRange pcVolume{};
@@ -470,6 +486,10 @@ int main(){
     volumeLayoutCI.pushConstantRangeCount = 1;
     volumeLayoutCI.pPushConstantRanges = &pcVolume;
     VK_CHECK(vkCreatePipelineLayout(device, &volumeLayoutCI, nullptr, &volumeLayout));
+    
+    // Debug logging as suggested by GPT-5
+    assert(volumeLayout != VK_NULL_HANDLE);
+    std::printf("[Volumetric] layout=%p (created)\n", (void*)volumeLayout);
     
     // Volume shader stages
     VkPipelineShaderStageCreateInfo volumeVS{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
@@ -551,13 +571,18 @@ int main(){
         struct { float dt; uint32_t count; } PCc{ dt, PARTICLE_COUNT };
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
         uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
+        static bool loggedOnceCompute = false;
+        if (!loggedOnceCompute) {
+            std::printf("[Compute] Dispatching %u groups, dt=%f\n", groups, dt);
+            loggedOnceCompute = true;
+        }
         vkCmdDispatch(cmd, groups, 1, 1);
 
-        // SSBO write -> vertex read
+        // SSBO write -> mesh shader read (FIXED!)
         VkMemoryBarrier2 mem{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         mem.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         mem.srcAccessMask= VK_ACCESS_2_SHADER_WRITE_BIT;
-        mem.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        mem.dstStageMask = VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;  // Use mesh shader, not vertex!
         mem.dstAccessMask= VK_ACCESS_2_SHADER_READ_BIT;
         VkDependencyInfo depC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
         depC.memoryBarrierCount=1; depC.pMemoryBarriers=&mem;
@@ -599,8 +624,9 @@ int main(){
 
         // Render volumetric effects first (background layer)
         if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
+            
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
         
         // Push constants for volume rendering
         struct {
@@ -628,78 +654,108 @@ int main(){
         // Volume parameters
         volumePC.volumeParams[0] = 0.8f;  // density multiplier
         volumePC.volumeParams[1] = 0.05f; // step size
-        volumePC.volumeParams[2] = 64.0f; // max steps
+        volumePC.volumeParams[2] = 32.0f; // max steps
         volumePC.volumeParams[3] = volumeTime;  // animation time
         
         vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(volumePC), &volumePC);
         vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
         } // End volume rendering
         
-        // Use mesh shader pipeline if available, otherwise vertex pipeline
+         // Use mesh shader pipeline if available
         if(useMeshShaders && meshPipe != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshLayout, 0, 1, &dset, 0, nullptr);
-            
+
             // Push MVP matrix and viewport for mesh shader
             struct {
-                float mvp[16]; // Rotating camera matrix
+                float mvp[16]; // Proper MVP matrix with projection
                 float viewport[2];
             } meshPC;
-            
+
             // Create rotating 3D camera for better visualization
             auto meshCurrentTime = std::chrono::steady_clock::now();
             float meshTime = std::chrono::duration<float>(meshCurrentTime - t0).count();
             float meshRotationAngle = meshTime * 0.5f; // Rotate slowly
-            
+
             // Camera position rotating around origin
-            float meshRadius = 2.0f;
+            float meshRadius = 3.0f; // Move camera further back
             float camX = meshRadius * cos(meshRotationAngle);
             float camZ = meshRadius * sin(meshRotationAngle);
-            float camY = 0.5f; // Slight elevation
-            
-            // Look-at matrix (simplified)
-            float aspect = (float)extent.width / (float)extent.height;
-            float fov = 45.0f * ((float)M_PI / 180.0f);
-            float nearPlane = 0.1f;
-            float farPlane = 10.0f;
-            
-            // View matrix (camera looking at origin)
+            float camY = 1.0f; // Slight elevation
+
+            // Create VIEW matrix (look-at)
             float viewMatrix[16];
             memset(viewMatrix, 0, sizeof(viewMatrix));
-            
-            // Simple view matrix for rotation
-            viewMatrix[0] = cos(-meshRotationAngle);  viewMatrix[2] = sin(-meshRotationAngle);  // X axis
-            viewMatrix[4] = 0;                        viewMatrix[5] = 1;                        viewMatrix[6] = 0;      // Y axis  
-            viewMatrix[8] = -sin(-meshRotationAngle); viewMatrix[10] = cos(-meshRotationAngle); // Z axis
-            viewMatrix[12] = -camX; viewMatrix[13] = -camY; viewMatrix[14] = -camZ; viewMatrix[15] = 1; // Translation
-            
-            // Create proper MVP matrix
-            // For simplicity, let's use a basic orthographic projection that shows particles
-            memset(meshPC.mvp, 0, sizeof(meshPC.mvp));
-            
-            // Proper scale - particles are in -1 to 1 range, scale them appropriately
-            float scale = 0.5f; // Much smaller scale
-            
-            meshPC.mvp[0] = scale;   // X scale
-            meshPC.mvp[5] = scale;   // Y scale  
-            meshPC.mvp[10] = 1.0f;   // Z scale
-            meshPC.mvp[15] = 1.0f;   // W
-            
-            // Add rotation with proper scale
-            float cosR = cos(meshRotationAngle);
-            float sinR = sin(meshRotationAngle);
-            meshPC.mvp[0] = scale * cosR;
-            meshPC.mvp[2] = scale * sinR;
-            meshPC.mvp[8] = -scale * sinR;
-            meshPC.mvp[10] = scale * cosR;
-            
+
+            // Forward vector (camera to origin)
+            float fwdX = -camX / meshRadius;
+            float fwdY = -camY / meshRadius;
+            float fwdZ = -camZ / meshRadius;
+
+            // Right vector (cross product of forward and world up)
+            float rightX = -fwdZ;
+            float rightY = 0;
+            float rightZ = fwdX;
+            float rightLen = sqrt(rightX*rightX + rightZ*rightZ);
+            rightX /= rightLen;
+            rightZ /= rightLen;
+
+            // Up vector (cross product of right and forward)
+            float upX = rightY * fwdZ - rightZ * fwdY;
+            float upY = rightZ * fwdX - rightX * fwdZ;
+            float upZ = rightX * fwdY - rightY * fwdX;
+
+            // Fill view matrix
+            viewMatrix[0] = rightX;  viewMatrix[1] = upX;  viewMatrix[2] = -fwdX;  viewMatrix[3] = 0;
+            viewMatrix[4] = rightY;  viewMatrix[5] = upY;  viewMatrix[6] = -fwdY;  viewMatrix[7] = 0;
+            viewMatrix[8] = rightZ;  viewMatrix[9] = upZ;  viewMatrix[10] = -fwdZ; viewMatrix[11] = 0;
+            viewMatrix[12] = -(rightX*camX + rightY*camY + rightZ*camZ);
+            viewMatrix[13] = -(upX*camX + upY*camY + upZ*camZ);
+            viewMatrix[14] = -(-fwdX*camX + -fwdY*camY + -fwdZ*camZ);
+            viewMatrix[15] = 1;
+
+            // Create PROJECTION matrix (perspective)
+            float projMatrix[16];
+            memset(projMatrix, 0, sizeof(projMatrix));
+
+            float aspect = (float)extent.width / (float)extent.height;
+            float fovY = 60.0f * (float)M_PI / 180.0f; // 60 degree FOV
+            float nearPlane = 0.1f;
+            float farPlane = 100.0f;
+
+            float tanHalfFov = tan(fovY * 0.5f);
+            float range = farPlane - nearPlane;
+
+            projMatrix[0] = 1.0f / (aspect * tanHalfFov);  // X scale
+            projMatrix[5] = 1.0f / tanHalfFov;             // Y scale
+            projMatrix[10] = -(farPlane + nearPlane) / range;
+            projMatrix[11] = -1.0f;                        // Perspective divide
+            projMatrix[14] = -(2.0f * farPlane * nearPlane) / range;
+            projMatrix[15] = 0.0f;
+
+            // Multiply projection * view to get final MVP
+            // MVP = Projection * View (view already includes model transform via camera position)
+            for(int i = 0; i < 4; i++) {
+                for(int j = 0; j < 4; j++) {
+                    meshPC.mvp[i*4 + j] = 0;
+                    for(int k = 0; k < 4; k++) {
+                        meshPC.mvp[i*4 + j] += projMatrix[i*4 + k] * viewMatrix[k*4 + j];
+                    }
+                }
+            }
+
             meshPC.viewport[0] = (float)extent.width;
             meshPC.viewport[1] = (float)extent.height;
-            
+
             vkCmdPushConstants(cmd, meshLayout, VK_SHADER_STAGE_MESH_BIT_EXT, 0, sizeof(meshPC), &meshPC);
-            
+
             // Dispatch mesh shader workgroups (32 particles per workgroup)
             uint32_t workgroupCount = (PARTICLE_COUNT + 31) / 32;
+            static bool loggedOnce = false;
+            if (!loggedOnce) {
+                std::printf("[Mesh] Dispatching %u workgroups for %u particles\n", workgroupCount, PARTICLE_COUNT);
+                loggedOnce = true;
+            }
             vkCmdDrawMeshTasksEXT(cmd, workgroupCount, 1, 1);
         } else {
             // Fallback to vertex shader pipeline

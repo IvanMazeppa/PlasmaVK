@@ -18,6 +18,15 @@
 - Ada Lovelace optimized (256 threads/workgroup for RTX 4060 Ti)
 - Zero per-frame descriptor churn
 
+**Milestone 2: Mesh Shaders & 3D Visualization** ✅
+- VK_EXT_mesh_shader implementation (31,250 workgroups for 1M particles)
+- Pure GPU geometry generation (no vertex buffers!)
+- 3D particle distribution with proper MVP matrix
+- Perspective projection with rotating camera (60° FOV)
+- Volumetric raymarching atmospheric effects
+- 145+ FPS performance with mesh shader pipeline
+- Full 3D physics simulation with wrapping boundaries
+
 ### 🛠️ Technical Implementations
 
 **Cross-Platform Build System:**
@@ -50,23 +59,35 @@ vkQueueSubmit2(gfxQ, 1, &submit2, inFlight);
 
 ### 🐛 Critical Issues Resolved
 
-**Shader Interface Mismatch (Major Issue):**
-- Root cause: Shaders updated in commit 06b6c08 but main.cpp not updated
-- Symptoms: Access violation (0xC0000005) after SPIR-V size logging
-- Solution: Reverted to compatible shader versions from v1.0.2-initial
-- Impact: Prevented particle rendering, now fully resolved
+**Particle Clumping Crisis (Breakthrough Session):**
+- Problem: 1M particles rendered as single large flat yellow square
+- Root causes: No perspective projection, 2D particle space, wrong billboard sizing
+- Symptoms: High GPU load but visually one particle, "rotating door" motion
+- Solutions applied:
+  * Added proper perspective projection (60° FOV) with view matrix
+  * Fixed compute-to-mesh shader synchronization barrier
+  * Moved from 2D to full 3D particle distribution (-2 to +2 range)
+  * Corrected billboard size application (world space vs screen space)
+  * Fixed MVP matrix from rotation-only to full Projection × View
+- Result: ✅ 1M individual visible particles in 3D space at 145+ FPS
+
+**Variable Shadowing (Pipeline Layout):**
+- Problem: Volume pipeline creation succeeded but layout was VK_NULL_HANDLE
+- Cause: Local `VkPipelineLayout volumeLayout;` shadowing outer scope variable
+- Fix: Removed local declaration, used outer scope variable correctly
+- Impact: Enabled volumetric raymarching atmospheric effects
+
+**Compute-to-Mesh Shader Barrier:**
+- Problem: Mesh shader reading stale particle positions
+- Cause: Barrier used `VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT` instead of `VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT`  
+- Fix: Updated synchronization barrier for mesh shader pipeline
+- Result: Particles now animate with physics simulation
 
 **Windows SDK Build Issue:**  
 - Root cause: WSL trying to use MSVC without Visual Studio environment
 - Error: "stddef.h not found", "windows.h not found"
 - Solution: Platform guards + proper Visual Studio Developer environment
 - Impact: Build system now works on both Windows and Linux
-
-**Validation Layer Error:**
-- Error: `VUID-VkGraphicsPipelineCreateInfo-pStages-02097`
-- Cause: Missing `pVertexInputState` for procedural vertex generation
-- Fix: Added empty vertex input state structure
-- Result: Clean validation with no errors
 
 ### 📊 Build Environment Solutions
 
@@ -113,9 +134,9 @@ plasma_vk/
 **Ben's Roadmap Implementation:**
 - Milestone 0: ✅ Complete (timeline semaphores, sync2, dynamic rendering)
 - Milestone 1: ✅ Complete (1M particles, descriptor indexing, VMA)
-- Milestone 2: 📋 Ready (mesh shaders for GPU quad generation)
-- Milestone 3: 📋 Planned (Weighted Blended OIT transparency)
-- Milestone 4: 📋 Planned (volumetric rendering for plasma effects)
+- Milestone 2: ✅ Complete (mesh shaders, volumetric rendering, 3D visualization)
+- Milestone 3: 📋 Next (Weighted Blended OIT transparency)
+- Milestone 4: 📋 Future (enhanced volumetric effects, 3D textures)
 
 **Key Technical Choices:**
 - Vulkan 1.4 with fallback to 1.3
