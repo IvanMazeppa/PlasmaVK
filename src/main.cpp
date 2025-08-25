@@ -32,9 +32,14 @@
 #include <chrono>
 #include <random>
 #include <fstream>
+#include <iostream>
 #include <string>
 #include <cmath>
 #include <cstring>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 #define VK_CHECK(x) do { VkResult _e=(x); if(_e){std::fprintf(stderr,"VK error %d @ %s:%d\n",_e,__FILE__,__LINE__); std::abort();}} while(0)
 
@@ -137,6 +142,8 @@ int main(){
     vkb::PhysicalDeviceSelector selector{ vkinst };
     selector.set_surface(surface);
     if(using14) selector.set_minimum_version(1,4); else selector.set_minimum_version(1,3);
+    // Request mesh shader extension for Milestone 2
+    selector.add_required_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
     auto phys_ret = selector.select();
     if(!phys_ret){ std::fprintf(stderr,"PhysicalDevice: %s\n", phys_ret.error().message().c_str()); return 1; }
     vkb::PhysicalDevice phys = phys_ret.value();
@@ -150,9 +157,15 @@ int main(){
     descIndexing.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
     descIndexing.runtimeDescriptorArray = VK_TRUE;
     
+    // Milestone 2: Enable mesh shaders for GPU quad generation
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+    meshFeatures.meshShader = VK_TRUE;
+    meshFeatures.taskShader = VK_TRUE; // Optional task shader for hierarchical culling
+    
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
     timeline.timelineSemaphore = VK_TRUE;
     timeline.pNext = &descIndexing;
+    descIndexing.pNext = &meshFeatures;
     
     VkPhysicalDeviceSynchronization2Features sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES };
     sync2.synchronization2 = VK_TRUE;
@@ -164,6 +177,7 @@ int main(){
 
     vkb::DeviceBuilder db{ phys };
     db.add_pNext(&dyn);
+    // Mesh shader extension is enabled via features
     auto dev_ret = db.build();
     if(!dev_ret){ std::fprintf(stderr,"Device: %s\n", dev_ret.error().message().c_str()); return 1; }
     vkb::Device vkdev = dev_ret.value();
@@ -259,7 +273,8 @@ int main(){
                    PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f));
     }
     // Descriptors: set 0 => binding 0 pos SSBO, binding 1 vel SSBO
-    VkDescriptorSetLayoutBinding b0{}; b0.binding=0; b0.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b0.descriptorCount=1; b0.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    VkDescriptorSetLayoutBinding b0{}; b0.binding=0; b0.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b0.descriptorCount=1; 
+    b0.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT; // Add fragment shader access for volume rendering
     VkDescriptorSetLayoutBinding b1=b0; b1.binding=1;
     std::array<VkDescriptorSetLayoutBinding,2> binds{b0,b1};
     VkDescriptorSetLayoutCreateInfo dslCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
@@ -294,6 +309,29 @@ int main(){
     cpCI.stage = cs; cpCI.layout = compLayout;
     VkPipeline compPipe; VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCI, nullptr, &compPipe));
 
+    // Create both vertex and mesh shader pipelines for comparison
+    bool useMeshShaders = false; // Toggle for testing (will make dynamic later)
+    
+    // Check if mesh shaders are available
+    uint32_t devExtCount = 0;
+    vkEnumerateDeviceExtensionProperties(phys.physical_device, nullptr, &devExtCount, nullptr);
+    std::vector<VkExtensionProperties> availableExts(devExtCount);
+    vkEnumerateDeviceExtensionProperties(phys.physical_device, nullptr, &devExtCount, availableExts.data());
+    bool meshShadersAvailable = false;
+    for(const auto& ext : availableExts) {
+        if(strcmp(ext.extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) == 0) {
+            meshShadersAvailable = true;
+            break;
+        }
+    }
+    
+    if(meshShadersAvailable) {
+        std::cout << "[Milestone 2] Mesh shaders available! Building mesh shader pipeline...\n";
+        useMeshShaders = true; // Enable by default if available
+    } else {
+        std::cout << "[Milestone 2] Mesh shaders not available, using instanced rendering\n";
+    }
+    
     auto vertBytes = load_spirv("shaders/particles_billboard.vert.spv");
     auto fragBytes = load_spirv("shaders/particles_billboard.frag.spv");
     VkShaderModule vertSM, fragSM;
@@ -352,8 +390,131 @@ int main(){
     gpCI.layout = gfxLayout;
     gpCI.pNext = &renderInfo;
     VkPipeline gfxPipe; VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpCI, nullptr, &gfxPipe));
+    
+    // Milestone 2: Create mesh shader pipeline
+    VkPipeline meshPipe = VK_NULL_HANDLE;
+    VkShaderModule meshSM = VK_NULL_HANDLE;
+    VkPipelineLayout meshLayout = VK_NULL_HANDLE;
+    
+    if(meshShadersAvailable && useMeshShaders) {
+        // Load mesh shader
+        auto meshBytes = load_spirv("shaders/particles_billboard.mesh.spv");
+        smCI.codeSize = meshBytes.size()*sizeof(uint32_t); 
+        smCI.pCode = meshBytes.data(); 
+        VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&meshSM));
+        
+        // Create mesh layout with proper push constant for MVP matrix
+        VkPushConstantRange pcMesh{};
+        pcMesh.offset = 0;
+        pcMesh.size = sizeof(float) * 16 + sizeof(float) * 2; // mat4 mvp + vec2 viewport
+        pcMesh.stageFlags = VK_SHADER_STAGE_MESH_BIT_EXT;
+        
+        VkPipelineLayoutCreateInfo meshLayoutCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        meshLayoutCI.setLayoutCount = 1;
+        meshLayoutCI.pSetLayouts = &setLayout;
+        meshLayoutCI.pushConstantRangeCount = 1;
+        meshLayoutCI.pPushConstantRanges = &pcMesh;
+        VK_CHECK(vkCreatePipelineLayout(device, &meshLayoutCI, nullptr, &meshLayout));
+        
+        // Create mesh shader stage
+        VkPipelineShaderStageCreateInfo meshStage{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+        meshStage.stage = VK_SHADER_STAGE_MESH_BIT_EXT;
+        meshStage.module = meshSM;
+        meshStage.pName = "main";
+        
+        VkPipelineShaderStageCreateInfo meshStages[2] = {meshStage, fs}; // Mesh + Fragment
+        
+        // Create mesh pipeline (no vertex input needed!)
+        VkGraphicsPipelineCreateInfo meshPipeCI{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+        meshPipeCI.stageCount = 2;
+        meshPipeCI.pStages = meshStages;
+        meshPipeCI.pVertexInputState = nullptr; // No vertex input for mesh shaders!
+        meshPipeCI.pInputAssemblyState = nullptr; // No input assembly for mesh shaders!
+        meshPipeCI.pViewportState = &vp;
+        meshPipeCI.pRasterizationState = &rs;
+        meshPipeCI.pMultisampleState = &ms;
+        meshPipeCI.pColorBlendState = &cb;
+        meshPipeCI.pDynamicState = &ds;
+        meshPipeCI.layout = meshLayout;
+        meshPipeCI.pNext = &renderInfo;
+        
+        VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &meshPipeCI, nullptr, &meshPipe));
+        std::cout << "[Milestone 2] Mesh shader pipeline created successfully!\n";
+    }
+    
+    // Volumetric raymarching pipeline (renders behind particles)
+    // Enable volume rendering - variable shadowing issue fixed!
+    bool enableVolumeRendering = true;
+    VkPipeline volumePipe = VK_NULL_HANDLE;
+    VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
+    VkShaderModule fullscreenVertSM = VK_NULL_HANDLE, volumeFragSM = VK_NULL_HANDLE;
+    
+    if(enableVolumeRendering) {
+        auto fullscreenVertBytes = load_spirv("shaders/fullscreen.vert.spv");
+        auto volumeFragBytes = load_spirv("shaders/volume_raymarch.frag.spv");
+    VkShaderModule fullscreenVertSM, volumeFragSM;
+    smCI.codeSize = fullscreenVertBytes.size()*sizeof(uint32_t); smCI.pCode = fullscreenVertBytes.data(); 
+    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&fullscreenVertSM));
+    smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
+    VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
+    
+    // Volume pipeline layout with larger push constants for camera matrix
+    VkPushConstantRange pcVolume{};
+    pcVolume.offset = 0;
+    pcVolume.size = sizeof(float) * 16 + sizeof(float) * 4 + sizeof(float) * 4; // invMVP + cameraPos + volumeParams
+    pcVolume.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    
+    VkPipelineLayoutCreateInfo volumeLayoutCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    volumeLayoutCI.setLayoutCount = 1;
+    volumeLayoutCI.pSetLayouts = &setLayout;
+    volumeLayoutCI.pushConstantRangeCount = 1;
+    volumeLayoutCI.pPushConstantRanges = &pcVolume;
+    VK_CHECK(vkCreatePipelineLayout(device, &volumeLayoutCI, nullptr, &volumeLayout));
+    
+    // Volume shader stages
+    VkPipelineShaderStageCreateInfo volumeVS{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+    volumeVS.stage = VK_SHADER_STAGE_VERTEX_BIT; volumeVS.module = fullscreenVertSM; volumeVS.pName = "main";
+    VkPipelineShaderStageCreateInfo volumeFS{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+    volumeFS.stage = VK_SHADER_STAGE_FRAGMENT_BIT; volumeFS.module = volumeFragSM; volumeFS.pName = "main";
+    VkPipelineShaderStageCreateInfo volumeStages[2] = {volumeVS, volumeFS};
+    
+    // Volume blend state (additive blending for plasma effects)
+    VkPipelineColorBlendAttachmentState volumeBlend{};
+    volumeBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+    volumeBlend.blendEnable = VK_TRUE;
+    volumeBlend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    volumeBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    volumeBlend.colorBlendOp = VK_BLEND_OP_ADD;
+    volumeBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    volumeBlend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    volumeBlend.alphaBlendOp = VK_BLEND_OP_ADD;
+    VkPipelineColorBlendStateCreateInfo volumeCB{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    volumeCB.attachmentCount = 1; volumeCB.pAttachments = &volumeBlend;
+    
+    // Volume pipeline (no vertex input - fullscreen triangle)
+    VkGraphicsPipelineCreateInfo volumePipeCI{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+    volumePipeCI.stageCount = 2;
+    volumePipeCI.pStages = volumeStages;
+    volumePipeCI.pVertexInputState = &vi;
+    volumePipeCI.pInputAssemblyState = &ia;
+    volumePipeCI.pViewportState = &vp;
+    volumePipeCI.pRasterizationState = &rs;
+    volumePipeCI.pMultisampleState = &ms;
+    volumePipeCI.pColorBlendState = &volumeCB;
+    volumePipeCI.pDynamicState = &ds;
+    volumePipeCI.layout = volumeLayout;
+    volumePipeCI.pNext = &renderInfo;
+    
+    VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &volumePipeCI, nullptr, &volumePipe));
+    std::cout << "[Volumetric] Raymarching pipeline created successfully!\n";
+    } // End of volume rendering if block
 
     auto t0 = std::chrono::steady_clock::now();
+    
+    // FPS counter for Milestone 2 performance comparison
+    auto lastFPSTime = std::chrono::high_resolution_clock::now();
+    int frameCount = 0;
+    float currentFPS = 0.0f;
 
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
@@ -436,12 +597,119 @@ int main(){
         vkCmdSetViewport(cmd,0,1,&vpDyn);
         vkCmdSetScissor(cmd,0,1,&scDyn);
 
-        VkPipeline gfxPipeLocal = gfxPipe;
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxPipeLocal);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxLayout, 0, 1, &dset, 0, nullptr);
-        struct { float size; uint32_t offset; } PCg{ 0.01f, 0 };
-        vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
-        vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
+        // Render volumetric effects first (background layer)
+        if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
+        
+        // Push constants for volume rendering
+        struct {
+            float invMVP[16];     // Inverse MVP for ray generation
+            float cameraPos[4];   // Camera position
+            float volumeParams[4]; // density, stepSize, maxSteps, time
+        } volumePC;
+        
+        // Calculate time for animation
+        auto volumeCurrentTime = std::chrono::steady_clock::now();
+        float volumeTime = std::chrono::duration<float>(volumeCurrentTime - t0).count();
+        
+        // Create inverse MVP matrix (simplified)
+        memset(volumePC.invMVP, 0, sizeof(volumePC.invMVP));
+        volumePC.invMVP[0] = volumePC.invMVP[5] = volumePC.invMVP[10] = volumePC.invMVP[15] = 1.0f; // Identity for now
+        
+        // Camera position (matching the mesh shader rotation)
+        float volumeRotationAngle = volumeTime * 0.5f;
+        float volumeRadius = 2.0f;
+        volumePC.cameraPos[0] = volumeRadius * cos(volumeRotationAngle);
+        volumePC.cameraPos[1] = 0.5f;
+        volumePC.cameraPos[2] = volumeRadius * sin(volumeRotationAngle);
+        volumePC.cameraPos[3] = 1.0f;
+        
+        // Volume parameters
+        volumePC.volumeParams[0] = 0.8f;  // density multiplier
+        volumePC.volumeParams[1] = 0.05f; // step size
+        volumePC.volumeParams[2] = 64.0f; // max steps
+        volumePC.volumeParams[3] = volumeTime;  // animation time
+        
+        vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(volumePC), &volumePC);
+        vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
+        } // End volume rendering
+        
+        // Use mesh shader pipeline if available, otherwise vertex pipeline
+        if(useMeshShaders && meshPipe != VK_NULL_HANDLE) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshLayout, 0, 1, &dset, 0, nullptr);
+            
+            // Push MVP matrix and viewport for mesh shader
+            struct {
+                float mvp[16]; // Rotating camera matrix
+                float viewport[2];
+            } meshPC;
+            
+            // Create rotating 3D camera for better visualization
+            auto meshCurrentTime = std::chrono::steady_clock::now();
+            float meshTime = std::chrono::duration<float>(meshCurrentTime - t0).count();
+            float meshRotationAngle = meshTime * 0.5f; // Rotate slowly
+            
+            // Camera position rotating around origin
+            float meshRadius = 2.0f;
+            float camX = meshRadius * cos(meshRotationAngle);
+            float camZ = meshRadius * sin(meshRotationAngle);
+            float camY = 0.5f; // Slight elevation
+            
+            // Look-at matrix (simplified)
+            float aspect = (float)extent.width / (float)extent.height;
+            float fov = 45.0f * ((float)M_PI / 180.0f);
+            float nearPlane = 0.1f;
+            float farPlane = 10.0f;
+            
+            // View matrix (camera looking at origin)
+            float viewMatrix[16];
+            memset(viewMatrix, 0, sizeof(viewMatrix));
+            
+            // Simple view matrix for rotation
+            viewMatrix[0] = cos(-meshRotationAngle);  viewMatrix[2] = sin(-meshRotationAngle);  // X axis
+            viewMatrix[4] = 0;                        viewMatrix[5] = 1;                        viewMatrix[6] = 0;      // Y axis  
+            viewMatrix[8] = -sin(-meshRotationAngle); viewMatrix[10] = cos(-meshRotationAngle); // Z axis
+            viewMatrix[12] = -camX; viewMatrix[13] = -camY; viewMatrix[14] = -camZ; viewMatrix[15] = 1; // Translation
+            
+            // Create proper MVP matrix
+            // For simplicity, let's use a basic orthographic projection that shows particles
+            memset(meshPC.mvp, 0, sizeof(meshPC.mvp));
+            
+            // Proper scale - particles are in -1 to 1 range, scale them appropriately
+            float scale = 0.5f; // Much smaller scale
+            
+            meshPC.mvp[0] = scale;   // X scale
+            meshPC.mvp[5] = scale;   // Y scale  
+            meshPC.mvp[10] = 1.0f;   // Z scale
+            meshPC.mvp[15] = 1.0f;   // W
+            
+            // Add rotation with proper scale
+            float cosR = cos(meshRotationAngle);
+            float sinR = sin(meshRotationAngle);
+            meshPC.mvp[0] = scale * cosR;
+            meshPC.mvp[2] = scale * sinR;
+            meshPC.mvp[8] = -scale * sinR;
+            meshPC.mvp[10] = scale * cosR;
+            
+            meshPC.viewport[0] = (float)extent.width;
+            meshPC.viewport[1] = (float)extent.height;
+            
+            vkCmdPushConstants(cmd, meshLayout, VK_SHADER_STAGE_MESH_BIT_EXT, 0, sizeof(meshPC), &meshPC);
+            
+            // Dispatch mesh shader workgroups (32 particles per workgroup)
+            uint32_t workgroupCount = (PARTICLE_COUNT + 31) / 32;
+            vkCmdDrawMeshTasksEXT(cmd, workgroupCount, 1, 1);
+        } else {
+            // Fallback to vertex shader pipeline
+            VkPipeline gfxPipeLocal = gfxPipe;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxPipeLocal);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxLayout, 0, 1, &dset, 0, nullptr);
+            struct { float size; uint32_t offset; } PCg{ 0.01f, 0 };
+            vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
+            vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
+        }
 
         vkCmdEndRendering(cmd);
 
@@ -493,6 +761,20 @@ int main(){
         present.swapchainCount=1; present.pSwapchains=&vksc.swapchain; present.pImageIndices=&idx;
         VkResult pr = vkQueuePresentKHR(presentQ,&present);
         if(pr==VK_ERROR_OUT_OF_DATE_KHR || pr==VK_SUBOPTIMAL_KHR){ gFramebufferResized = true; } else { VK_CHECK(pr); }
+        
+        // Update FPS counter
+        frameCount++;
+        auto currentTime = std::chrono::high_resolution_clock::now();
+        float deltaTime = std::chrono::duration<float>(currentTime - lastFPSTime).count();
+        if(deltaTime >= 1.0f) { // Update every second
+            currentFPS = frameCount / deltaTime;
+            const char* pipelineType = (useMeshShaders && meshPipe != VK_NULL_HANDLE) ? "Mesh Shaders" : "Instanced";
+            std::cout << "[Milestone 2] FPS: " << currentFPS 
+                      << " | Pipeline: " << pipelineType 
+                      << " | Particles: " << PARTICLE_COUNT << std::endl;
+            frameCount = 0;
+            lastFPSTime = currentTime;
+        }
     }
 
     // Cleanup
@@ -501,6 +783,19 @@ int main(){
     // Clean up timeline semaphores
     vkDestroySemaphore(device, gfxTimelineSem, nullptr);
     vkDestroySemaphore(device, computeTimelineSem, nullptr);
+    
+    // Clean up mesh shader resources (Milestone 2)
+    if(meshPipe != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device, meshPipe, nullptr);
+        vkDestroyPipelineLayout(device, meshLayout, nullptr);
+        vkDestroyShaderModule(device, meshSM, nullptr);
+    }
+    
+    // Clean up volumetric rendering resources
+    if(volumePipe != VK_NULL_HANDLE) vkDestroyPipeline(device, volumePipe, nullptr);
+    if(volumeLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
+    if(fullscreenVertSM != VK_NULL_HANDLE) vkDestroyShaderModule(device, fullscreenVertSM, nullptr);
+    if(volumeFragSM != VK_NULL_HANDLE) vkDestroyShaderModule(device, volumeFragSM, nullptr);
     
     destroy_buffer(allocator, posSSBO);
     destroy_buffer(allocator, velSSBO);

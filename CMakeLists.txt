@@ -86,6 +86,9 @@ set(SHADER_OUTPUTS
         ${SHADER_BIN_DIR}/particles.comp.spv
         ${SHADER_BIN_DIR}/particles_billboard.vert.spv
         ${SHADER_BIN_DIR}/particles_billboard.frag.spv
+        ${SHADER_BIN_DIR}/particles_billboard.mesh.spv  # Milestone 2: mesh shader
+        ${SHADER_BIN_DIR}/fullscreen.vert.spv           # Volumetric raymarching
+        ${SHADER_BIN_DIR}/volume_raymarch.frag.spv      # Volumetric raymarching
 )
 
 # Try to find glslc in multiple locations
@@ -141,6 +144,30 @@ if (TARGET Vulkan::glslc OR GLSLC_EXECUTABLE)
             -o ${SHADER_BIN_DIR}/particles_billboard.frag.spv
             DEPENDS ${SHADER_SRC_DIR}/particles_billboard.frag
             COMMENT "Compiling particles_billboard.frag"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/particles_billboard.mesh.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=mesh --target-spv=spv1.5
+            ${SHADER_SRC_DIR}/particles_billboard.mesh
+            -o ${SHADER_BIN_DIR}/particles_billboard.mesh.spv
+            DEPENDS ${SHADER_SRC_DIR}/particles_billboard.mesh
+            COMMENT "Compiling particles_billboard.mesh (Milestone 2: mesh shader)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/fullscreen.vert.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=vert
+            ${SHADER_SRC_DIR}/fullscreen.vert
+            -o ${SHADER_BIN_DIR}/fullscreen.vert.spv
+            DEPENDS ${SHADER_SRC_DIR}/fullscreen.vert
+            COMMENT "Compiling fullscreen.vert (volumetric raymarching)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/volume_raymarch.frag.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=frag
+            ${SHADER_SRC_DIR}/volume_raymarch.frag
+            -o ${SHADER_BIN_DIR}/volume_raymarch.frag.spv
+            DEPENDS ${SHADER_SRC_DIR}/volume_raymarch.frag
+            COMMENT "Compiling volume_raymarch.frag (volumetric raymarching)"
             VERBATIM)
 
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})

@@ -24,7 +24,11 @@
       "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" .. -G Ninja)",
       "Read(//mnt/c/**)",
       "Bash(grep:*)",
-      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build .)"
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build .)",
+      "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-debug-visual-studio --target plasma_vk)",
+      "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-debug-visual-studio --target shaders)",
+      "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-release --target shaders)",
+      "Bash(/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe --build cmake-build-release --target plasma_vk)"
     ],
     "deny": [],
     "ask": []
