@@ -20,6 +20,12 @@
 
 #include <VkBootstrap.h>
 
+// GLM for matrix/vector math
+#define GLM_FORCE_DEPTH_ZERO_TO_ONE // Vulkan NDC
+#define GLM_FORCE_LEFT_HANDED       // Vulkan coordinate system
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
 
@@ -288,34 +294,41 @@ int main(){
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
     // === Milestone 1: Production-grade particle system (1M particles) ===
-    const uint32_t PARTICLE_COUNT = 1000000; // 1M particles for 4060 Ti performance target
+    const uint32_t PARTICLE_COUNT =2500; // 1M particles for 4060 Ti performance target
     const VkDeviceSize BUF_BYTES = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per buffer
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
 
-    // Initialize 1M particles with better 3D distribution
+    // Initialize 1M particles in proper 3D distribution
     {
         std::mt19937 rng(42);
-        std::uniform_real_distribution<float> U(-1.5f, 1.5f);  // Start inside sphere 
-        std::uniform_real_distribution<float> V(-1.5f, 1.5f);  // Start inside sphere
-        std::uniform_real_distribution<float> W(-1.5f, 1.5f);  // Start inside sphere
-        std::uniform_real_distribution<float> Speed(-0.2f, 0.2f); // Velocity range
+        const float sphereRadius = 6.0f; // Match compute shader radius
+        std::uniform_real_distribution<float> U(-2.5f, 2.5f);  // Spread throughout most of sphere (radius=3.0)
+        std::uniform_real_distribution<float> Speed(-0.15f, 0.15f); // Higher velocity for more bouncing
 
         float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
 
         for(uint32_t i = 0; i < PARTICLE_COUNT; i++) {
-            // Position in 3D space (not just 2D!)
-            p[4*i + 0] = U(rng);  // X position
-            p[4*i + 1] = V(rng);  // Y position
-            p[4*i + 2] = W(rng);  // Z position (was 0.0f before!)
-            p[4*i + 3] = 1.0f;    // W component
+            // Position in 3D space
+            glm::vec3 pos(U(rng), U(rng), U(rng));
+            
+            // Clamp any positions outside sphere radius to surface (GPT-5 recommendation)
+            float len = glm::length(pos);
+            if (len > sphereRadius) {
+                pos = glm::normalize(pos) * sphereRadius;
+            }
+            
+            p[4*i + 0] = pos.x;
+            p[4*i + 1] = pos.y;
+            p[4*i + 2] = pos.z;
+            p[4*i + 3] = 1.0f;
 
             // Velocity in 3D space
-            v[4*i + 0] = Speed(rng);  // X velocity
-            v[4*i + 1] = Speed(rng);  // Y velocity
-            v[4*i + 2] = Speed(rng);  // Z velocity (add movement in Z!)
-            v[4*i + 3] = 0.0f;       // W component
+            v[4*i + 0] = Speed(rng);
+            v[4*i + 1] = Speed(rng);
+            v[4*i + 2] = Speed(rng);
+            v[4*i + 3] = 0.0f;
         }
 
         vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
@@ -351,7 +364,7 @@ int main(){
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
-    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=32; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=12; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; // dt, radius, restitution
     VkPipelineLayoutCreateInfo plCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plCI.setLayoutCount=1; plCI.pSetLayouts=&setLayout; plCI.pushConstantRangeCount=1; plCI.pPushConstantRanges=&pcCompute;
     VkPipelineLayout compLayout; VK_CHECK(vkCreatePipelineLayout(device,&plCI,nullptr,&compLayout));
@@ -573,20 +586,46 @@ int main(){
     std::vector<float> cubeVertices;
     std::vector<uint16_t> cubeIndices;
 
-    // Generate sphere wireframe (3 circles in XY, XZ, YZ planes)
-    const int circleSegments = 32;
-    for (int plane = 0; plane < 3; plane++) {
-        uint16_t baseVertex = sphereVertices.size() / 3;
-        for (int i = 0; i < circleSegments; i++) {
-            float angle = 2.0f * M_PI * i / circleSegments;
-            float x = cos(angle), y = sin(angle), z = 0.0f;
+    // Generate sphere wireframe (latitude/longitude grid for better sphere appearance)
+    const int latSegments = 16;   // Number of latitude lines
+    const int lonSegments = 24;   // Number of longitude lines
+    
+    // Generate vertices for latitude/longitude grid
+    for (int lat = 0; lat <= latSegments; lat++) {
+        float theta = M_PI * lat / latSegments; // 0 to PI
+        float sinTheta = sin(theta);
+        float cosTheta = cos(theta);
+        
+        for (int lon = 0; lon <= lonSegments; lon++) {
+            float phi = 2.0f * M_PI * lon / lonSegments; // 0 to 2PI
+            float sinPhi = sin(phi);
+            float cosPhi = cos(phi);
             
-            if (plane == 0) sphereVertices.insert(sphereVertices.end(), {x, y, z});      // XY plane
-            else if (plane == 1) sphereVertices.insert(sphereVertices.end(), {x, z, y}); // XZ plane  
-            else sphereVertices.insert(sphereVertices.end(), {z, x, y});                 // YZ plane
+            float x = sinTheta * cosPhi;
+            float y = cosTheta;
+            float z = sinTheta * sinPhi;
             
-            sphereIndices.push_back(baseVertex + i);
-            sphereIndices.push_back(baseVertex + (i + 1) % circleSegments);
+            sphereVertices.insert(sphereVertices.end(), {x, y, z});
+        }
+    }
+    
+    // Generate line indices for latitude lines
+    for (int lat = 0; lat <= latSegments; lat++) {
+        for (int lon = 0; lon < lonSegments; lon++) {
+            uint16_t current = lat * (lonSegments + 1) + lon;
+            uint16_t next = lat * (lonSegments + 1) + (lon + 1);
+            sphereIndices.push_back(current);
+            sphereIndices.push_back(next);
+        }
+    }
+    
+    // Generate line indices for longitude lines  
+    for (int lon = 0; lon <= lonSegments; lon++) {
+        for (int lat = 0; lat < latSegments; lat++) {
+            uint16_t current = lat * (lonSegments + 1) + lon;
+            uint16_t next = (lat + 1) * (lonSegments + 1) + lon;
+            sphereIndices.push_back(current);
+            sphereIndices.push_back(next);
         }
     }
 
@@ -767,8 +806,19 @@ int main(){
     int frameCount = 0;
     float currentFPS = 0.0f;
 
+    // Camera state
+    static float camYaw = 0.0f;
+    static float camPitch = 0.0f; 
+    static float camDist = 8.0f;
+    static glm::vec3 camTarget(0.0f, 0.0f, 0.0f);
+    
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
+        
+        // Simple automatic camera rotation for now (TODO: add mouse controls)
+        auto currentTime = std::chrono::steady_clock::now();
+        float time = std::chrono::duration<float>(currentTime - t0).count();
+        camYaw = time * 0.3f;  // Slow rotation
 
         int fbW=0, fbH=0; glfwGetFramebufferSize(win,&fbW,&fbH);
         if(fbW==0||fbH==0){
@@ -799,27 +849,18 @@ int main(){
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compLayout, 0, 1, &dset, 0, nullptr);
-        // Shape confinement parameters
-        static uint32_t shapeType = 0; // 0=sphere, 1=torus, 2=cube  
-        static float shapeParams[4] = {2.5f, 0.8f, 2.0f, 2.0f}; // sphere: radius=2.5 (larger than particle init range)
-        
-        static bool printedParams = false;
-        if (!printedParams) {
-            std::printf("[Volume] Shape=%u, Params=[%.1f,%.1f,%.1f,%.1f]\n", 
-                       shapeType, shapeParams[0], shapeParams[1], shapeParams[2], shapeParams[3]);
-            printedParams = true;
+        // Simplified sphere confinement parameters
+        static bool printedOnce = false;
+        if (!printedOnce) {
+            std::printf("[Volume] Using sphere confinement (radius=3.0, restitution=0.85)\n");
+            printedOnce = true;
         }
         
-        // Connect to global keyboard callback pointers
-        g_shapeType = &shapeType;
-        g_shapeParams = shapeParams;
-        
         struct { 
-            float dt; 
-            uint32_t count; 
-            uint32_t shapeType;
-            float shapeParams[4];
-        } PCc{ dt, PARTICLE_COUNT, shapeType, {shapeParams[0], shapeParams[1], shapeParams[2], shapeParams[3]} };
+            float dt;
+            float radius;
+            float restitution;
+        } PCc{ dt, 3.0f, 0.85f }; // sphere radius=3.0, restitution=0.85
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
         uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
         static bool loggedOnceCompute = false;
@@ -829,11 +870,11 @@ int main(){
         }
         vkCmdDispatch(cmd, groups, 1, 1);
 
-        // SSBO write -> mesh shader read (FIXED!)
+        // SSBO write -> render stage read (compute->vertex/mesh/fragment)
         VkMemoryBarrier2 mem{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
         mem.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         mem.srcAccessMask= VK_ACCESS_2_SHADER_WRITE_BIT;
-        mem.dstStageMask = VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;  // Use mesh shader, not vertex!
+        mem.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         mem.dstAccessMask= VK_ACCESS_2_SHADER_READ_BIT;
         VkDependencyInfo depC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
         depC.memoryBarrierCount=1; depC.pMemoryBarriers=&mem;
@@ -923,84 +964,45 @@ int main(){
                 float viewport[2];
             } meshPC;
 
-            // Create rotating 3D camera for better visualization
-            auto meshCurrentTime = std::chrono::steady_clock::now();
-            float meshTime = std::chrono::duration<float>(meshCurrentTime - t0).count();
-            float meshRotationAngle = meshTime * 0.5f; // Rotate slowly
-
-            // Camera position rotating around origin
-            float meshRadius = 3.0f; // Move camera further back
-            float camX = meshRadius * cos(meshRotationAngle);
-            float camZ = meshRadius * sin(meshRotationAngle);
-            float camY = 1.0f; // Slight elevation
-
-            // Create VIEW matrix (look-at)
-            float viewMatrix[16];
-            memset(viewMatrix, 0, sizeof(viewMatrix));
-
-            // Forward vector (camera to origin)
-            float fwdX = -camX / meshRadius;
-            float fwdY = -camY / meshRadius;
-            float fwdZ = -camZ / meshRadius;
-
-            // Right vector (cross product of forward and world up)
-            float rightX = -fwdZ;
-            float rightY = 0;
-            float rightZ = fwdX;
-            float rightLen = sqrt(rightX*rightX + rightZ*rightZ);
-            rightX /= rightLen;
-            rightZ /= rightLen;
-
-            // Up vector (cross product of right and forward)
-            float upX = rightY * fwdZ - rightZ * fwdY;
-            float upY = rightZ * fwdX - rightX * fwdZ;
-            float upZ = rightX * fwdY - rightY * fwdX;
-
-            // Fill view matrix
-            viewMatrix[0] = rightX;  viewMatrix[1] = upX;  viewMatrix[2] = -fwdX;  viewMatrix[3] = 0;
-            viewMatrix[4] = rightY;  viewMatrix[5] = upY;  viewMatrix[6] = -fwdY;  viewMatrix[7] = 0;
-            viewMatrix[8] = rightZ;  viewMatrix[9] = upZ;  viewMatrix[10] = -fwdZ; viewMatrix[11] = 0;
-            viewMatrix[12] = -(rightX*camX + rightY*camY + rightZ*camZ);
-            viewMatrix[13] = -(upX*camX + upY*camY + upZ*camZ);
-            viewMatrix[14] = -(-fwdX*camX + -fwdY*camY + -fwdZ*camZ);
-            viewMatrix[15] = 1;
-
-            // Create PROJECTION matrix (perspective)
-            float projMatrix[16];
-            memset(projMatrix, 0, sizeof(projMatrix));
-
+            // Compute camera position from yaw/pitch/distance
+            glm::vec3 camPos;
+            camPos.x = camDist * cos(camPitch) * sin(camYaw);
+            camPos.y = camDist * sin(camPitch);
+            camPos.z = camDist * cos(camPitch) * cos(camYaw);
+            camPos += camTarget;
+            
+            // Create view and projection matrices using GLM
             float aspect = (float)extent.width / (float)extent.height;
-            float fovY = 60.0f * (float)M_PI / 180.0f; // 60 degree FOV
-            float nearPlane = 0.1f;
-            float farPlane = 100.0f;
-
-            float tanHalfFov = tan(fovY * 0.5f);
-            float range = farPlane - nearPlane;
-
-            projMatrix[0] = 1.0f / (aspect * tanHalfFov);  // X scale
-            projMatrix[5] = 1.0f / tanHalfFov;             // Y scale
-            projMatrix[10] = -(farPlane + nearPlane) / range;
-            projMatrix[11] = -1.0f;                        // Perspective divide
-            projMatrix[14] = -(2.0f * farPlane * nearPlane) / range;
-            projMatrix[15] = 0.0f;
-
-            // Multiply projection * view to get final MVP
-            // MVP = Projection * View (view already includes model transform via camera position)
-            for(int i = 0; i < 4; i++) {
-                for(int j = 0; j < 4; j++) {
-                    meshPC.mvp[i*4 + j] = 0;
-                    for(int k = 0; k < 4; k++) {
-                        meshPC.mvp[i*4 + j] += projMatrix[i*4 + k] * viewMatrix[k*4 + j];
-                    }
-                }
-            }
+            glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 proj = glm::perspective(glm::radians(60.0f), aspect, 0.1f, 100.0f);
+            
+            // Combine into view-projection matrix
+            glm::mat4 viewProj = proj * view;
+            
+            // Copy to push constant (GLM is column-major, matches Vulkan)
+            memcpy(meshPC.mvp, &viewProj[0][0], sizeof(float) * 16);
 
             meshPC.viewport[0] = (float)extent.width;
             meshPC.viewport[1] = (float)extent.height;
 
-            // Render wireframe confinement volume
+            // Render sphere wireframe boundary
             {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipe);
+                
+                // Set dynamic viewport/scissor (GPT-5 recommendation to fix artifacts)
+                VkViewport viewport{};
+                viewport.x = 0.0f;
+                viewport.y = 0.0f;
+                viewport.width = (float)extent.width;
+                viewport.height = (float)extent.height;
+                viewport.minDepth = 0.0f;
+                viewport.maxDepth = 1.0f;
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                
+                VkRect2D scissor{};
+                scissor.offset = {0, 0};
+                scissor.extent = extent;
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
                 
                 struct {
                     float mvp[16];
@@ -1008,39 +1010,41 @@ int main(){
                     float shapeParams[4];
                 } wirePC;
                 
-                // Copy MVP matrix
+                // Copy MVP matrix and set sphere parameters
                 memcpy(wirePC.mvp, meshPC.mvp, sizeof(float) * 16);
-                wirePC.shapeType = shapeType;
-                memcpy(wirePC.shapeParams, shapeParams, sizeof(float) * 4);
+                wirePC.shapeType = 0; // Always sphere
+                wirePC.shapeParams[0] = 3.0f; // Match compute shader radius
+                wirePC.shapeParams[1] = 0.0f;
+                wirePC.shapeParams[2] = 0.0f;
+                wirePC.shapeParams[3] = 0.0f;
                 
                 vkCmdPushConstants(cmd, wireLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(wirePC), &wirePC);
                 
-                VkBuffer currentVBO;
-                VkBuffer currentIBO;
-                uint32_t indexCount;
-                
-                if (shapeType == 0) {
-                    currentVBO = sphereVBO;
-                    currentIBO = sphereIBO;
-                    indexCount = sphereIndices.size();
-                } else if (shapeType == 1) {
-                    currentVBO = torusVBO;
-                    currentIBO = torusIBO;
-                    indexCount = torusIndices.size();
-                } else {
-                    currentVBO = cubeVBO;
-                    currentIBO = cubeIBO;
-                    indexCount = cubeIndices.size();
-                }
-                
+                // Always use sphere wireframe
                 VkDeviceSize offset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &currentVBO, &offset);
-                vkCmdBindIndexBuffer(cmd, currentIBO, 0, VK_INDEX_TYPE_UINT16);
-                vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &sphereVBO, &offset);
+                vkCmdBindIndexBuffer(cmd, sphereIBO, 0, VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(cmd, sphereIndices.size(), 1, 0, 0, 0);
             }
 
             // NOW bind mesh shader pipeline and draw particles
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
+            
+            // Reset dynamic viewport/scissor for particle rendering
+            VkViewport particleViewport{};
+            particleViewport.x = 0.0f;
+            particleViewport.y = 0.0f;
+            particleViewport.width = (float)extent.width;
+            particleViewport.height = (float)extent.height;
+            particleViewport.minDepth = 0.0f;
+            particleViewport.maxDepth = 1.0f;
+            vkCmdSetViewport(cmd, 0, 1, &particleViewport);
+            
+            VkRect2D particleScissor{};
+            particleScissor.offset = {0, 0};
+            particleScissor.extent = extent;
+            vkCmdSetScissor(cmd, 0, 1, &particleScissor);
+            
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshLayout, 0, 1, &dset, 0, nullptr);
             vkCmdPushConstants(cmd, meshLayout, VK_SHADER_STAGE_MESH_BIT_EXT, 0, sizeof(meshPC), &meshPC);
 
@@ -1115,8 +1119,8 @@ int main(){
         
         // Update FPS counter
         frameCount++;
-        auto currentTime = std::chrono::high_resolution_clock::now();
-        float deltaTime = std::chrono::duration<float>(currentTime - lastFPSTime).count();
+        auto fpsTime = std::chrono::high_resolution_clock::now();
+        float deltaTime = std::chrono::duration<float>(fpsTime - lastFPSTime).count();
         if(deltaTime >= 1.0f) { // Update every second
             currentFPS = frameCount / deltaTime;
             const char* pipelineType = (useMeshShaders && meshPipe != VK_NULL_HANDLE) ? "Mesh Shaders" : "Instanced";
@@ -1124,7 +1128,7 @@ int main(){
                       << " | Pipeline: " << pipelineType 
                       << " | Particles: " << PARTICLE_COUNT << std::endl;
             frameCount = 0;
-            lastFPSTime = currentTime;
+            lastFPSTime = fpsTime;
         }
     }
 

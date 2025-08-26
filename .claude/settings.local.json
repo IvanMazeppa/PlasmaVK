@@ -34,7 +34,8 @@
       "Read(//mnt/c/**)",
       "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-debug-visual-studio --target shaders)",
       "Bash(find:*)",
-      "Bash(./cmake-build-debug-visual-studio/Debug/plasma_vk.exe)"
+      "Bash(./cmake-build-debug-visual-studio/Debug/plasma_vk.exe)",
+      "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe -fshader-stage=compute shaders/particles.comp.glsl -o shaders/particles.comp.spv)"
     ],
     "deny": [],
     "ask": []
