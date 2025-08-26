@@ -26,7 +26,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
-// ImGui completely disabled
+// Simple custom UI overlay (no external dependencies)
 
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
@@ -105,13 +105,16 @@ int main(){
     if(!win){ std::fprintf(stderr,"GLFW window failed\n"); return 1; }
     glfwSetFramebufferSizeCallback(win, framebuffer_size_cb);
     
-    // Global shape switching variables
+    // Global control variables
     static uint32_t* g_shapeType = nullptr;
     static float* g_shapeParams = nullptr;
+    static float* g_particleSize = nullptr;
+    static float* g_restitution = nullptr;
+    static uint32_t* g_particleCount = nullptr;
     
     // Keyboard callback for shape switching
     auto key_callback = [](GLFWwindow* window, int key, int scancode, int action, int mods) {
-        if (action == GLFW_PRESS && g_shapeType && g_shapeParams) {
+        if (action == GLFW_PRESS && g_shapeType && g_shapeParams && g_particleSize && g_restitution && g_particleCount) {
             switch (key) {
                 case GLFW_KEY_1:
                     *g_shapeType = 0; // Sphere
@@ -131,17 +134,41 @@ int main(){
                     g_shapeParams[2] = 1.8f; // half Z
                     std::printf("[Shape] Switched to CUBE (half-extents=%.1f,%.1f,%.1f)\n", g_shapeParams[0], g_shapeParams[1], g_shapeParams[2]);
                     break;
-                case GLFW_KEY_EQUAL: // + key
+                case GLFW_KEY_EQUAL: // + key - increase shape size
                     if (*g_shapeType == 0) { // Sphere
-                        g_shapeParams[0] = std::min(g_shapeParams[0] + 0.5f, 10.0f);
+                        g_shapeParams[0] = std::min(g_shapeParams[0] + 0.5f, 15.0f);
                         std::printf("[Size] Sphere radius: %.1f\n", g_shapeParams[0]);
                     }
                     break;
-                case GLFW_KEY_MINUS: // - key
+                case GLFW_KEY_MINUS: // - key - decrease shape size
                     if (*g_shapeType == 0) { // Sphere
                         g_shapeParams[0] = std::max(g_shapeParams[0] - 0.5f, 1.0f);
                         std::printf("[Size] Sphere radius: %.1f\n", g_shapeParams[0]);
                     }
+                    break;
+                case GLFW_KEY_Q: // Increase particle size
+                    *g_particleSize = std::min(*g_particleSize + 0.2f, 5.0f);
+                    std::printf("[Particle] Size: %.1f\n", *g_particleSize);
+                    break;
+                case GLFW_KEY_A: // Decrease particle size
+                    *g_particleSize = std::max(*g_particleSize - 0.2f, 0.1f);
+                    std::printf("[Particle] Size: %.1f\n", *g_particleSize);
+                    break;
+                case GLFW_KEY_W: // Increase restitution
+                    *g_restitution = std::min(*g_restitution + 0.1f, 1.0f);
+                    std::printf("[Restitution] %.2f\n", *g_restitution);
+                    break;
+                case GLFW_KEY_S: // Decrease restitution
+                    *g_restitution = std::max(*g_restitution - 0.1f, 0.1f);
+                    std::printf("[Restitution] %.2f\n", *g_restitution);
+                    break;
+                case GLFW_KEY_E: // Increase particle count
+                    *g_particleCount = std::min(*g_particleCount + 1000u, 1000000u); // Max 1M particles
+                    std::printf("[Particles] Count: %u\n", *g_particleCount);
+                    break;
+                case GLFW_KEY_D: // Decrease particle count  
+                    *g_particleCount = std::max(*g_particleCount - 1000u, 100u); // Min 100 particles
+                    std::printf("[Particles] Count: %u\n", *g_particleCount);
                     break;
                 case GLFW_KEY_ESCAPE:
                     glfwSetWindowShouldClose(window, GLFW_TRUE);
@@ -312,13 +339,14 @@ int main(){
     VK_CHECK(vmaCreateAllocator(&vmai, &allocator));            // one call only
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
-    // === Milestone 1: Production-grade particle system (1M particles) ===
-    const uint32_t PARTICLE_COUNT = 1000; // Good balance for demo
-    const VkDeviceSize BUF_BYTES = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per buffer
+    // === Milestone 1: Production-grade particle system (dynamic count) ===
+    uint32_t PARTICLE_COUNT = 1000; // Current particle count - controllable via UI
+    const uint32_t MAX_PARTICLES = 1000000; // Maximum particle capacity (1M particles)
+    const VkDeviceSize BUF_BYTES = MAX_PARTICLES * sizeof(float) * 4; // Allocate for max particles
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
 
-    // Initialize 1M particles in proper 3D distribution
+    // Initialize particles in proper 3D distribution
     {
         std::mt19937 rng(42);
         const float sphereRadius = 4.0f; // Match simulation parameter
@@ -328,7 +356,8 @@ int main(){
         float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
 
-        for(uint32_t i = 0; i < PARTICLE_COUNT; i++) {
+        // Initialize all particles (even inactive ones) to prevent undefined behavior
+        for(uint32_t i = 0; i < MAX_PARTICLES; i++) {
             // Position in 3D space
             glm::vec3 pos(U(rng), U(rng), U(rng));
             
@@ -353,8 +382,8 @@ int main(){
         vmaFlushAllocation(allocator, posSSBO.alloc, 0, VK_WHOLE_SIZE);
         vmaFlushAllocation(allocator, velSSBO.alloc, 0, VK_WHOLE_SIZE);
 
-        std::printf("Initialized %u particles (%.1f MB total) in 3D space\n",
-                   PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f));
+        std::printf("Initialized %u particles (%.1f MB allocated for %u max) in 3D space\n",
+                   PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f), MAX_PARTICLES);
     }
     // Descriptors: set 0 => binding 0 pos SSBO, binding 1 vel SSBO
     VkDescriptorSetLayoutBinding b0{}; b0.binding=0; b0.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b0.descriptorCount=1; 
@@ -836,15 +865,40 @@ int main(){
     // Simulation parameters - now UI-controlled
     static int currentShape = 0;        // Use sphere for simplicity
     static float shapeRadius = 4.0f;    // Reasonable sphere size
-    static float particleSize = 1.0f;   // Default particle size
+    static float particleSize = 1.0f;   // Increased default size for new smaller particles
     static float restitution = 0.9f;    // Good bounce factor
-    static int particleCount = 1000;    // Current particle count
+    // Use the dynamic PARTICLE_COUNT variable instead of static
     static float maxSpeed = 2.5f;       // Maximum particle speed
+    
+    // Connect global pointers for keyboard controls
+    g_shapeType = (uint32_t*)&currentShape;
+    g_shapeParams = &shapeRadius;
+    g_particleSize = &particleSize;
+    g_restitution = &restitution;
+    g_particleCount = &PARTICLE_COUNT;
     
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
         
-        // Main render loop starts here
+        // Simple UI: Print current values periodically
+        static auto lastUIUpdate = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration<float>(now - lastUIUpdate).count() > 2.0f) {
+            system("cls"); // Clear screen on Windows (use "clear" on Linux)
+            std::printf("=== PLASMA PARTICLE SYSTEM ===\n");
+            std::printf("Particles: %u / %u max\n", PARTICLE_COUNT, MAX_PARTICLES);
+            std::printf("Shape: %s (radius: %.1f)\n", 
+                       currentShape == 0 ? "Sphere" : (currentShape == 1 ? "Torus" : "Cube"), 
+                       shapeRadius);
+            std::printf("Particle Size: %.1f\n", particleSize);
+            std::printf("Restitution: %.1f\n", restitution);
+            std::printf("FPS: %.1f\n", currentFPS);
+            std::printf("\nCONTROLS:\n");
+            std::printf("1/2/3: Switch shape | +/-: Size | Q/A: Particle size\n");
+            std::printf("W/S: Restitution | E/D: Particle count (+/-1000) | ESC: Exit\n");
+            std::printf("===========================\n");
+            lastUIUpdate = now;
+        }
         
         // Simple automatic camera rotation for now (TODO: add mouse controls)
         auto currentTime = std::chrono::steady_clock::now();
@@ -1110,7 +1164,7 @@ int main(){
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gfxLayout, 0, 1, &dset, 0, nullptr);
             struct { float size; uint32_t offset; } PCg{ 0.01f, 0 };
             vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
-            vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
+
         }
         
         // ImGui rendering disabled

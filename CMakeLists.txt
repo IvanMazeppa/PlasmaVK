@@ -14,7 +14,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)                # Vulkan loader + SDK (+ glslc if present)
 find_package(glfw3 CONFIG REQUIRED)                           # target: glfw
 find_package(glm CONFIG REQUIRED)                             # target: glm::glm
-find_package(imgui CONFIG REQUIRED)                           # target: imgui::imgui
+# No additional UI library needed for simple overlay
 find_package(volk CONFIG REQUIRED)                            # headers target: volk::volk_headers
 find_package(vk-bootstrap CONFIG REQUIRED)                    # target: vk-bootstrap::vk-bootstrap
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)           # target: GPUOpen::VulkanMemoryAllocator
@@ -47,11 +47,24 @@ endif()
 target_include_directories(plasma_vk PRIVATE ${Vulkan_INCLUDE_DIRS})
 
 # ---- Linking ----
+# Try different Vulkan linking approaches
+if(TARGET Vulkan::Vulkan)
+    target_link_libraries(plasma_vk PRIVATE Vulkan::Vulkan)
+elseif(Vulkan_LIBRARIES)
+    target_link_libraries(plasma_vk PRIVATE ${Vulkan_LIBRARIES})
+else()
+    # Fallback: try to find vulkan-1.lib manually
+    find_library(VULKAN_LIB NAMES vulkan-1 vulkan PATHS $ENV{VULKAN_SDK}/Lib)
+    if(VULKAN_LIB)
+        target_link_libraries(plasma_vk PRIVATE ${VULKAN_LIB})
+    else()
+        message(FATAL_ERROR "Could not find Vulkan library")
+    endif()
+endif()
+
 target_link_libraries(plasma_vk PRIVATE
-        Vulkan::Vulkan                  # vulkan-1.lib
         glfw                            # GLFW from vcpkg
         glm::glm
-        imgui::imgui
         vk-bootstrap::vk-bootstrap
         volk::volk_headers             # header interface; implementation is our volk_impl.cpp
         GPUOpen::VulkanMemoryAllocator  # VMA header-only target

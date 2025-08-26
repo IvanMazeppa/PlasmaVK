@@ -45,8 +45,8 @@ void main() {
         // Transform particle position to clip space
         vec4 clipPos = pc.mvp * vec4(pos.xyz, 1.0);
 
-        // Dynamic size based on UI control
-        float size = 0.015 * pc.particleSize; // Base size * multiplier
+        // Smaller size appropriate for fluid particles
+        float size = 0.005 * pc.particleSize; // Much smaller base size for fluid simulation
 
         uint vertBase = i * 4;
 
