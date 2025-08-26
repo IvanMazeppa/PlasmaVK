@@ -26,6 +26,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+// ImGui removed for clean build
+
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
 
@@ -134,6 +136,8 @@ int main(){
     };
     
     glfwSetKeyCallback(win, key_callback);
+    
+    // ImGui removed for clean build
 
     VK_CHECK(volkInitialize()); // loader + global funcs
     // WSI extensions from GLFW
@@ -294,7 +298,7 @@ int main(){
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
     // === Milestone 1: Production-grade particle system (1M particles) ===
-    const uint32_t PARTICLE_COUNT =2500; // 1M particles for 4060 Ti performance target
+    const uint32_t PARTICLE_COUNT = 10000; // Good balance for demo
     const VkDeviceSize BUF_BYTES = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per buffer
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
@@ -364,7 +368,7 @@ int main(){
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     smCI.codeSize = compBytes.size()*sizeof(uint32_t); smCI.pCode = compBytes.data();
     VkShaderModule compSM; VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&compSM));
-    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=12; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; // dt, radius, restitution
+    VkPushConstantRange pcCompute{}; pcCompute.offset=0; pcCompute.size=20; pcCompute.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; // dt, shapeType, radius, restitution, particleSize
     VkPipelineLayoutCreateInfo plCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plCI.setLayoutCount=1; plCI.pSetLayouts=&setLayout; plCI.pushConstantRangeCount=1; plCI.pPushConstantRanges=&pcCompute;
     VkPipelineLayout compLayout; VK_CHECK(vkCreatePipelineLayout(device,&plCI,nullptr,&compLayout));
@@ -392,7 +396,7 @@ int main(){
     
     if(meshShadersAvailable) {
         std::cout << "[Milestone 2] Mesh shaders available! Building mesh shader pipeline...\n";
-        useMeshShaders = true; // Enable by default if available
+        useMeshShaders = true; // Re-enable mesh shaders
     } else {
         std::cout << "[Milestone 2] Mesh shaders not available, using instanced rendering\n";
     }
@@ -471,7 +475,7 @@ int main(){
         // Create mesh layout with proper push constant for MVP matrix
         VkPushConstantRange pcMesh{};
         pcMesh.offset = 0;
-        pcMesh.size = sizeof(float) * 16 + sizeof(float) * 2; // mat4 mvp + vec2 viewport
+        pcMesh.size = sizeof(float) * 16 + sizeof(float) * 2 + sizeof(float); // mat4 mvp + vec2 viewport + float particleSize
         pcMesh.stageFlags = VK_SHADER_STAGE_MESH_BIT_EXT;
         
         VkPipelineLayoutCreateInfo meshLayoutCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -508,8 +512,8 @@ int main(){
     }
     
     // Volumetric raymarching pipeline (renders behind particles)
-    // Enable volume rendering - variable shadowing issue fixed!
-    bool enableVolumeRendering = true;
+    // Disable volume rendering to focus on core particle/wireframe
+    bool enableVolumeRendering = false;
     VkPipeline volumePipe = VK_NULL_HANDLE;
     VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
     VkShaderModule fullscreenVertSM = VK_NULL_HANDLE, volumeFragSM = VK_NULL_HANDLE;
@@ -798,6 +802,8 @@ int main(){
     VK_CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &wirePipeCI, nullptr, &wirePipe));
     std::cout << "[Wireframe] Pipeline created successfully!\n";
     // ============ END WIREFRAME SETUP ============
+    
+    // ImGui setup completely removed
 
     auto t0 = std::chrono::steady_clock::now();
     
@@ -812,8 +818,16 @@ int main(){
     static float camDist = 8.0f;
     static glm::vec3 camTarget(0.0f, 0.0f, 0.0f);
     
+    // Simulation parameters
+    static int currentShape = 0;        // Use sphere for simplicity
+    static float shapeRadius = 4.0f;    // Reasonable sphere size
+    static float particleSize = 1.0f;   // Default particle size
+    static float restitution = 0.9f;    // Good bounce factor
+    
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
+        
+        // Core particle simulation and rendering
         
         // Simple automatic camera rotation for now (TODO: add mouse controls)
         auto currentTime = std::chrono::steady_clock::now();
@@ -849,18 +863,13 @@ int main(){
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compPipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compLayout, 0, 1, &dset, 0, nullptr);
-        // Simplified sphere confinement parameters
-        static bool printedOnce = false;
-        if (!printedOnce) {
-            std::printf("[Volume] Using sphere confinement (radius=3.0, restitution=0.85)\n");
-            printedOnce = true;
-        }
-        
         struct { 
             float dt;
-            float radius;
+            uint32_t shapeType;
+            float shapeRadius; 
             float restitution;
-        } PCc{ dt, 3.0f, 0.85f }; // sphere radius=3.0, restitution=0.85
+            float particleSize;
+        } PCc{ dt, (uint32_t)currentShape, shapeRadius, restitution, particleSize };
         vkCmdPushConstants(cmd, compLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PCc), &PCc);
         uint32_t groups = (PARTICLE_COUNT + 256 - 1)/256;
         static bool loggedOnceCompute = false;
@@ -914,6 +923,7 @@ int main(){
         vkCmdSetViewport(cmd,0,1,&vpDyn);
         vkCmdSetScissor(cmd,0,1,&scDyn);
 
+
         // Render volumetric effects first (background layer)
         if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
@@ -937,7 +947,7 @@ int main(){
         
         // Camera position (matching the mesh shader rotation)
         float volumeRotationAngle = volumeTime * 0.5f;
-        float volumeRadius = 2.0f;
+        float volumeRadius = 3.0f;
         volumePC.cameraPos[0] = volumeRadius * cos(volumeRotationAngle);
         volumePC.cameraPos[1] = 0.5f;
         volumePC.cameraPos[2] = volumeRadius * sin(volumeRotationAngle);
@@ -958,10 +968,11 @@ int main(){
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshLayout, 0, 1, &dset, 0, nullptr);
 
-            // Push MVP matrix and viewport for mesh shader
+            // Push MVP matrix, viewport, and particle size for mesh shader
             struct {
                 float mvp[16]; // Proper MVP matrix with projection
                 float viewport[2];
+                float particleSize; // Particle size multiplier
             } meshPC;
 
             // Compute camera position from yaw/pitch/distance
@@ -984,6 +995,7 @@ int main(){
 
             meshPC.viewport[0] = (float)extent.width;
             meshPC.viewport[1] = (float)extent.height;
+            meshPC.particleSize = particleSize;
 
             // Render sphere wireframe boundary
             {
@@ -1010,21 +1022,39 @@ int main(){
                     float shapeParams[4];
                 } wirePC;
                 
-                // Copy MVP matrix and set sphere parameters
+                // Copy MVP matrix and set shape parameters
                 memcpy(wirePC.mvp, meshPC.mvp, sizeof(float) * 16);
-                wirePC.shapeType = 0; // Always sphere
-                wirePC.shapeParams[0] = 3.0f; // Match compute shader radius
+                wirePC.shapeType = currentShape;
+                wirePC.shapeParams[0] = shapeRadius;
                 wirePC.shapeParams[1] = 0.0f;
                 wirePC.shapeParams[2] = 0.0f;
                 wirePC.shapeParams[3] = 0.0f;
                 
                 vkCmdPushConstants(cmd, wireLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(wirePC), &wirePC);
                 
-                // Always use sphere wireframe
+                // Select appropriate wireframe based on shape
+                VkBuffer currentVBO;
+                VkBuffer currentIBO;
+                uint32_t indexCount;
+                
+                if (currentShape == 0) {
+                    currentVBO = sphereVBO;
+                    currentIBO = sphereIBO;
+                    indexCount = sphereIndices.size();
+                } else if (currentShape == 1) {
+                    currentVBO = torusVBO;
+                    currentIBO = torusIBO;
+                    indexCount = torusIndices.size();
+                } else {
+                    currentVBO = cubeVBO;
+                    currentIBO = cubeIBO;
+                    indexCount = cubeIndices.size();
+                }
+                
                 VkDeviceSize offset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &sphereVBO, &offset);
-                vkCmdBindIndexBuffer(cmd, sphereIBO, 0, VK_INDEX_TYPE_UINT16);
-                vkCmdDrawIndexed(cmd, sphereIndices.size(), 1, 0, 0, 0);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &currentVBO, &offset);
+                vkCmdBindIndexBuffer(cmd, currentIBO, 0, VK_INDEX_TYPE_UINT16);
+                vkCmdDrawIndexed(cmd, indexCount, 1, 0, 0, 0);
             }
 
             // NOW bind mesh shader pipeline and draw particles
@@ -1065,6 +1095,7 @@ int main(){
             vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
             vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
         }
+        
 
         vkCmdEndRendering(cmd);
 

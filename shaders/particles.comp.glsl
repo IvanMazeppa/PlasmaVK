@@ -6,24 +6,52 @@ layout(std430, binding = 1) buffer Velocities { vec4 vel[]; };
 
 layout(push_constant) uniform PC {
     float dt;
-    float radius;
+    uint shapeType;     // 0=sphere, 1=torus, 2=cube
+    float shapeRadius;  // Main radius parameter
     float restitution;  // bounce factor (0.0 = no bounce, 1.0 = perfect bounce)
-    // uint count;  // Removed - can calculate from buffer size if needed
+    float particleSize; // Billboard size multiplier
 } pc;
 
 void confine(inout vec3 pos, inout vec3 vel) {
-    // Sphere confinement with proper physics
-    float len = length(pos);
-    if (len > pc.radius) {
-        vec3 n = normalize(pos);  // surface normal
-        pos = n * pc.radius * 0.99;  // Place slightly inside surface to prevent sticking
-        vel = reflect(vel, n) * pc.restitution;  // reflect with restitution
+    if (pc.shapeType == 0u) {
+        // Sphere confinement
+        float len = length(pos);
+        if (len > pc.shapeRadius) {
+            vec3 n = normalize(pos);
+            pos = n * pc.shapeRadius * 0.99;
+            vel = reflect(vel, n) * pc.restitution;
+            
+            // Add slight randomness
+            vec3 seed = pos * 1234.5;
+            vec3 noise = sin(seed) * 0.01;
+            vel += noise;
+        }
+    } else if (pc.shapeType == 1u) {
+        // Torus confinement (simplified)
+        float majorR = pc.shapeRadius;
+        float minorR = majorR * 0.3; // Minor radius as fraction of major
         
-        // Add slight random perturbation to prevent perfect bouncing patterns
-        // Simple pseudo-random using particle position as seed
-        vec3 seed = pos * 1234.5;
-        vec3 noise = sin(seed) * 0.01; // Very small random component
-        vel += noise;
+        float xyLen = length(pos.xy);
+        if (xyLen < 0.001) xyLen = 0.001;
+        float distFromCenter = sqrt((xyLen - majorR) * (xyLen - majorR) + pos.z * pos.z);
+        if (distFromCenter > minorR) {
+            vec3 n;
+            n.xy = (pos.xy / xyLen) * (xyLen - majorR);
+            n.z = pos.z;
+            n = normalize(n);
+            pos = pos - (distFromCenter - minorR * 0.99) * n;
+            vel = reflect(vel, n) * pc.restitution;
+        }
+    } else {
+        // Cube confinement
+        float halfSize = pc.shapeRadius;
+        for (int i = 0; i < 3; i++) {
+            if (abs(pos[i]) > halfSize) {
+                float sign = pos[i] > 0.0 ? 1.0 : -1.0;
+                pos[i] = sign * halfSize * 0.99;
+                vel[i] = -vel[i] * pc.restitution;
+            }
+        }
     }
 }
 

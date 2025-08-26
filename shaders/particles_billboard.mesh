@@ -9,10 +9,11 @@ layout(set = 0, binding = 0) readonly buffer Positions {
     vec4 positions[];
 };
 
-// Push constants for MVP matrix
+// Push constants for MVP matrix and particle size
 layout(push_constant) uniform PC {
     mat4 mvp;
     vec2 viewportSize;
+    float particleSize; // Size multiplier
 } pc;
 
 // Output to fragment shader
@@ -37,9 +38,6 @@ void main() {
         vec2( 1,  1)
     );
 
-    // Billboard size scales with distance (perspective-correct)
-    const float baseSize = 0.015; // Slightly smaller for better visibility
-
     for (uint i = 0; i < particlesInWorkgroup; i++) {
         uint particleID = gl_WorkGroupID.x * 32 + i;
         vec4 pos = positions[particleID];
@@ -47,8 +45,8 @@ void main() {
         // Transform particle position to clip space
         vec4 clipPos = pc.mvp * vec4(pos.xyz, 1.0);
 
-        // Adaptive size based on distance (perspective correction)
-        float size = baseSize;
+        // Dynamic size based on UI control
+        float size = 0.015 * pc.particleSize; // Base size * multiplier
 
         uint vertBase = i * 4;
 
