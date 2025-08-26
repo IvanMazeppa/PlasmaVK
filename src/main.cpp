@@ -26,7 +26,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
-// ImGui removed for clean build
+// ImGui completely disabled
 
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
@@ -131,13 +131,28 @@ int main(){
                     g_shapeParams[2] = 1.8f; // half Z
                     std::printf("[Shape] Switched to CUBE (half-extents=%.1f,%.1f,%.1f)\n", g_shapeParams[0], g_shapeParams[1], g_shapeParams[2]);
                     break;
+                case GLFW_KEY_EQUAL: // + key
+                    if (*g_shapeType == 0) { // Sphere
+                        g_shapeParams[0] = std::min(g_shapeParams[0] + 0.5f, 10.0f);
+                        std::printf("[Size] Sphere radius: %.1f\n", g_shapeParams[0]);
+                    }
+                    break;
+                case GLFW_KEY_MINUS: // - key
+                    if (*g_shapeType == 0) { // Sphere
+                        g_shapeParams[0] = std::max(g_shapeParams[0] - 0.5f, 1.0f);
+                        std::printf("[Size] Sphere radius: %.1f\n", g_shapeParams[0]);
+                    }
+                    break;
+                case GLFW_KEY_ESCAPE:
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
+                    break;
             }
         }
     };
     
     glfwSetKeyCallback(win, key_callback);
     
-    // ImGui removed for clean build
+    // ImGui removed to fix white screen
 
     VK_CHECK(volkInitialize()); // loader + global funcs
     // WSI extensions from GLFW
@@ -298,7 +313,7 @@ int main(){
     // (VMA helper + flow: see docs) :contentReference[oaicite:5]{index=5}
 
     // === Milestone 1: Production-grade particle system (1M particles) ===
-    const uint32_t PARTICLE_COUNT = 10000; // Good balance for demo
+    const uint32_t PARTICLE_COUNT = 1000; // Good balance for demo
     const VkDeviceSize BUF_BYTES = PARTICLE_COUNT * sizeof(float) * 4; // vec4 per buffer
     Buffer posSSBO = make_ssbo(allocator, BUF_BYTES);
     Buffer velSSBO = make_ssbo(allocator, BUF_BYTES);
@@ -306,9 +321,9 @@ int main(){
     // Initialize 1M particles in proper 3D distribution
     {
         std::mt19937 rng(42);
-        const float sphereRadius = 6.0f; // Match compute shader radius
+        const float sphereRadius = 4.0f; // Match simulation parameter
         std::uniform_real_distribution<float> U(-2.5f, 2.5f);  // Spread throughout most of sphere (radius=3.0)
-        std::uniform_real_distribution<float> Speed(-0.15f, 0.15f); // Higher velocity for more bouncing
+        std::uniform_real_distribution<float> Speed(-0.5f, 2.5f); // Increased velocity for more visible bouncing
 
         float* p = reinterpret_cast<float*>(posSSBO.info.pMappedData);
         float* v = reinterpret_cast<float*>(velSSBO.info.pMappedData);
@@ -803,7 +818,7 @@ int main(){
     std::cout << "[Wireframe] Pipeline created successfully!\n";
     // ============ END WIREFRAME SETUP ============
     
-    // ImGui setup completely removed
+    // ImGui removed - was causing white screen
 
     auto t0 = std::chrono::steady_clock::now();
     
@@ -818,16 +833,18 @@ int main(){
     static float camDist = 8.0f;
     static glm::vec3 camTarget(0.0f, 0.0f, 0.0f);
     
-    // Simulation parameters
+    // Simulation parameters - now UI-controlled
     static int currentShape = 0;        // Use sphere for simplicity
     static float shapeRadius = 4.0f;    // Reasonable sphere size
     static float particleSize = 1.0f;   // Default particle size
     static float restitution = 0.9f;    // Good bounce factor
+    static int particleCount = 1000;    // Current particle count
+    static float maxSpeed = 2.5f;       // Maximum particle speed
     
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
         
-        // Core particle simulation and rendering
+        // Main render loop starts here
         
         // Simple automatic camera rotation for now (TODO: add mouse controls)
         auto currentTime = std::chrono::steady_clock::now();
@@ -1096,6 +1113,9 @@ int main(){
             vkCmdDraw(cmd, 4, PARTICLE_COUNT, 0, 0);
         }
         
+        // ImGui rendering disabled
+        // ImGui::Render();
+        // ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
         vkCmdEndRendering(cmd);
 

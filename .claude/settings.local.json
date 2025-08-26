@@ -39,7 +39,8 @@
       "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe -fshader-stage=mesh --target-spv=spv1.5 shaders/particles_billboard.mesh -o shaders/particles_billboard.mesh.spv)",
       "Bash(./plasma_vk.exe)",
       "Bash(\"E:\\Program Files\\CLion 2025.2\\bin\\cmake\\win\\x64\\bin\\cmake.exe\" --build --target plasma_vk --config Release --preset windows-release)",
-      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build --target plasma_vk --config Release --preset windows-release)"
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build --target plasma_vk --config Release --preset windows-release)",
+      "Bash(./vcpkg_installed/x64-windows/tools/shaderc/glslc.exe:*)"
     ],
     "deny": [],
     "ask": []

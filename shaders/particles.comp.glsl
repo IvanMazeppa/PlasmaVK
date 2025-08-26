@@ -66,8 +66,10 @@ void main() {
     // Update position with velocity
     p += v * pc.dt;
 
-    // Apply damping
-    v *= 0.999;
+    // Add slight random energy to prevent stopping
+    vec3 seed = p * 1000.0 + vec3(pc.dt * 100.0);
+    vec3 energy = sin(seed) * 0.001;
+    v += energy;
 
     // Confine particles within sphere
     confine(p, v);
