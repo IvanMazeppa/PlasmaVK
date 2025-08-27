@@ -618,6 +618,51 @@ int main(){
     vkUpdateDescriptorSets(device, (uint32_t)volumeWrites.size(), volumeWrites.data(), 0, nullptr);
 
     std::printf("[M1] Created volume descriptor set=1 with rho/temp storage images + brick occupancy\n");
+    
+    // ---- M2: Create set=2 sampled layout and descriptor set ----
+    
+    // set=2 sampled layout (for fragment shader)
+    VkDescriptorSetLayoutBinding s0{};
+    s0.binding = 0;
+    s0.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    s0.descriptorCount = 1;
+    s0.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    
+    VkDescriptorSetLayoutBinding s1 = s0;
+    s1.binding = 1;
+    
+    std::array<VkDescriptorSetLayoutBinding, 2> sampledBinds{ s0, s1 };
+    VkDescriptorSetLayoutCreateInfo sampCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    sampCI.bindingCount = (uint32_t)sampledBinds.size();
+    sampCI.pBindings = sampledBinds.data();
+    VkDescriptorSetLayout set2SampledLayout;
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &sampCI, nullptr, &set2SampledLayout));
+    
+    // pool + allocate set=2
+    VkDescriptorPoolSize poolSz[1] = {{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 }};
+    VkDescriptorPoolCreateInfo dp{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dp.maxSets = 1;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = poolSz;
+    VkDescriptorPool sampPool;
+    VK_CHECK(vkCreateDescriptorPool(device, &dp, nullptr, &sampPool));
+    
+    VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    ai.descriptorPool = sampPool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &set2SampledLayout;
+    VkDescriptorSet set2Sampled;
+    VK_CHECK(vkAllocateDescriptorSets(device, &ai, &set2Sampled));
+    
+    // write descriptors (reuse existing views + sampler)
+    VkDescriptorImageInfo rhoS{ volumeSampler, rhoImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo tmpS{ volumeSampler, tempImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w[2]{};
+    w[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set2Sampled, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &rhoS, nullptr, nullptr };
+    w[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set2Sampled, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tmpS, nullptr, nullptr };
+    vkUpdateDescriptorSets(device, 2, w, 0, nullptr);
+    
+    std::printf("[M2] Created set=2 sampled descriptor layout and descriptors\n");
 
     // Pipelines
     auto compBytes = load_spirv("shaders/particles.comp.spv");
@@ -649,7 +694,7 @@ int main(){
     // sizes rounded up for safety across compilers
     VkPushConstantRange splatPushRange{};
     splatPushRange.offset = 0;
-    splatPushRange.size = 80;  // mat4 (64) + 4 scalars (16)
+    splatPushRange.size = 84;  // mat4 (64) + 5 scalars (20)
     splatPushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     
     VkPipelineLayoutCreateInfo splatPlCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
@@ -881,9 +926,10 @@ int main(){
         std::cout << "[Milestone 2] Mesh shader pipeline created successfully!\n";
     }
     
-    // Volumetric raymarching pipeline (renders behind particles)
-    // Disable volume rendering to focus on core particle/wireframe
-    bool enableVolumeRendering = false;
+    // ---- M2: Volume Graphics Pipeline ----
+    
+    // Enable M2 volume rendering with complete layout cycle management
+    bool enableVolumeRendering = false;  // Temporarily disabled to isolate TDR issue
     VkPipeline volumePipe = VK_NULL_HANDLE;
     VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
     VkShaderModule fullscreenVertSM = VK_NULL_HANDLE, volumeFragSM = VK_NULL_HANDLE;
@@ -896,17 +942,14 @@ int main(){
         smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
         VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
     
-    // Volume pipeline layout with larger push constants for camera matrix
-    VkPushConstantRange pcVolume{};
-    pcVolume.offset = 0;
-    pcVolume.size = sizeof(float) * 16 + sizeof(float) * 4 + sizeof(float) * 4; // invMVP + cameraPos + volumeParams
-    pcVolume.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    
+    // 3-set volume pipeline layout matching shader indices [set=0 (particles), set=1 (brick SSBO), set=2 (samplers)]
+    VkPushConstantRange pcVol{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 144 }; // match shader usage exactly
+    VkDescriptorSetLayout volSets[] = { setLayout, volumeSetLayout, set2SampledLayout }; // indices: 0->set0, 1->set1, 2->set2
     VkPipelineLayoutCreateInfo volumeLayoutCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    volumeLayoutCI.setLayoutCount = 1;
-    volumeLayoutCI.pSetLayouts = &setLayout;
+    volumeLayoutCI.setLayoutCount = 3;
+    volumeLayoutCI.pSetLayouts = volSets;
     volumeLayoutCI.pushConstantRangeCount = 1;
-    volumeLayoutCI.pPushConstantRanges = &pcVolume;
+    volumeLayoutCI.pPushConstantRanges = &pcVol;
     VK_CHECK(vkCreatePipelineLayout(device, &volumeLayoutCI, nullptr, &volumeLayout));
     
     // Debug logging as suggested by GPT-5
@@ -920,11 +963,12 @@ int main(){
     volumeFS.stage = VK_SHADER_STAGE_FRAGMENT_BIT; volumeFS.module = volumeFragSM; volumeFS.pName = "main";
     VkPipelineShaderStageCreateInfo volumeStages[2] = {volumeVS, volumeFS};
     
-    // Volume blend state (additive blending for plasma effects)
+    // M2: Volume blend state (premultiplied alpha as per GPT-5)
     VkPipelineColorBlendAttachmentState volumeBlend{};
     volumeBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
     volumeBlend.blendEnable = VK_TRUE;
-    volumeBlend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    // Premultiplied alpha blending: srcColor=ONE, dstColor=ONE_MINUS_SRC_ALPHA
+    volumeBlend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     volumeBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     volumeBlend.colorBlendOp = VK_BLEND_OP_ADD;
     volumeBlend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1345,7 +1389,8 @@ int main(){
             float tempPow;
             float splatRadius;
             uint32_t particleCount;
-        } splatPc{ worldToTex, 2000.0f, -0.75f, 1.0f, PARTICLE_COUNT };
+            float massNorm;
+        } splatPc{ worldToTex, 2000.0f, -0.75f, 1.0f, PARTICLE_COUNT, 1.0f / float(PARTICLE_COUNT) };
         
         vkCmdPushConstants(cmd, splatLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(splatPc), &splatPc);
         uint32_t splatGroups = (PARTICLE_COUNT + 128 - 1) / 128;
@@ -1407,16 +1452,22 @@ int main(){
         // Dispatch one workgroup per brick: 4x4x4 workgroups for 4³ bricks
         vkCmdDispatch(cmd, BRICKS_PER_AXIS, BRICKS_PER_AXIS, BRICKS_PER_AXIS);
         
-        // Final barrier: volume compute → fragment read
-        VkMemoryBarrier2 volMemFinal{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-        volMemFinal.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        volMemFinal.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
-        volMemFinal.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        volMemFinal.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        
+        // M2: Barrier compute → fragment with layout transitions
+        VkImageMemoryBarrier2 imgs[2]{};
+        for(int i = 0; i < 2; i++) {
+            imgs[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            imgs[i].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            imgs[i].srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            imgs[i].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            imgs[i].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            imgs[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            imgs[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            imgs[i].image = (i == 0) ? rhoImage : tempImage;
+            imgs[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        }
         VkDependencyInfo depVolFinal{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        depVolFinal.memoryBarrierCount = 1;
-        depVolFinal.pMemoryBarriers = &volMemFinal;
+        depVolFinal.imageMemoryBarrierCount = 2;
+        depVolFinal.pImageMemoryBarriers = imgs;
         vkCmdPipelineBarrier2(cmd, &depVolFinal);
         
         static bool loggedOnceVolume = false;
@@ -1461,44 +1512,61 @@ int main(){
         vkCmdSetScissor(cmd,0,1,&scDyn);
 
 
-        // Render volumetric effects first (background layer)
+        // M2: Render volume effects first (background layer)
         if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
             
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 1, &dset, 0, nullptr);
-        
-        // Push constants for volume rendering
-        struct {
-            float invMVP[16];     // Inverse MVP for ray generation
-            float cameraPos[4];   // Camera position
-            float volumeParams[4]; // density, stepSize, maxSteps, time
-        } volumePC;
-        
-        // Calculate time for animation
-        auto volumeCurrentTime = std::chrono::steady_clock::now();
-        float volumeTime = std::chrono::duration<float>(volumeCurrentTime - t0).count();
-        
-        // Create inverse MVP matrix (simplified)
-        memset(volumePC.invMVP, 0, sizeof(volumePC.invMVP));
-        volumePC.invMVP[0] = volumePC.invMVP[5] = volumePC.invMVP[10] = volumePC.invMVP[15] = 1.0f; // Identity for now
-        
-        // Camera position (matching the mesh shader rotation)
-        float volumeRotationAngle = volumeTime * 0.5f;
-        float volumeRadius = 3.0f;
-        volumePC.cameraPos[0] = volumeRadius * cos(volumeRotationAngle);
-        volumePC.cameraPos[1] = 0.5f;
-        volumePC.cameraPos[2] = volumeRadius * sin(volumeRotationAngle);
-        volumePC.cameraPos[3] = 1.0f;
-        
-        // Volume parameters
-        volumePC.volumeParams[0] = 0.8f;  // density multiplier
-        volumePC.volumeParams[1] = 0.05f; // step size
-        volumePC.volumeParams[2] = 32.0f; // max steps
-        volumePC.volumeParams[3] = volumeTime;  // animation time
-        
-        vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(volumePC), &volumePC);
-        vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
-        } // End volume rendering
+            // Bind all 3 sets - set=0 (particles), set=1 (brick SSBO), set=2 (samplers)
+            VkDescriptorSet volSetsBind[] = { dset /*set0*/, volumeDset /*set1*/, set2Sampled /*set2*/ };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 3, volSetsBind, 0, nullptr);
+            
+            // M2 push constants structure
+            struct VolumePC {
+                glm::mat4 invViewProj;         // reconstruct ray from NDC
+                glm::vec3 camPos; float _pad0;
+                glm::vec3 volMin; float _pad1; // world AABB
+                glm::vec3 volMax; float stepBase;
+                float kappa; float exposure; int maxSteps; int brickRes;
+                float autoExposure; float targetLuminance; float _pad2; float _pad3;
+            } pc;
+            
+            // Compute camera position from yaw/pitch/distance using global variables
+            glm::vec3 camPos;
+            camPos.x = g_camDist * cos(g_camPitch) * sin(g_camYaw);
+            camPos.y = g_camDist * sin(g_camPitch);
+            camPos.z = g_camDist * cos(g_camPitch) * cos(g_camYaw);
+            
+            // Calculate proper view and projection matrices
+            glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 proj = glm::perspective(glm::radians(45.0f), float(extent.width)/float(extent.height), 0.1f, 100.0f);
+            glm::mat4 viewProj = proj * view;
+            
+            pc.invViewProj = glm::inverse(viewProj);
+            pc.camPos = camPos;
+            pc._pad0 = 0.0f;
+            
+            // Volume world bounds (centered sphere with radius 4.0)
+            pc.volMin = glm::vec3(-4.0f, -4.0f, -4.0f);
+            pc._pad1 = 0.0f;
+            pc.volMax = glm::vec3(4.0f, 4.0f, 4.0f);
+            
+            // Performance and rendering parameters
+            glm::vec3 volSize = pc.volMax - pc.volMin;
+            pc.stepBase = length(volSize) / 256.0f * 0.75f; // 0.75 * voxel size
+            pc.kappa = 1.0f;      // extinction coefficient
+            pc.exposure = 1.0f;   // exposure multiplier
+            pc.maxSteps = 192;    // max raymarch steps
+            pc.brickRes = 4;      // 4x4x4 bricks
+            
+            // Auto-exposure parameters
+            pc.autoExposure = 0.3f;     // blend factor for auto-exposure
+            pc.targetLuminance = 0.2f;  // target luminance level
+            pc._pad2 = 0.0f;
+            pc._pad3 = 0.0f;
+            
+            vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
+        } // End M2 volume rendering
         
          // Use mesh shader pipeline if available
         if(useMeshShaders && meshPipe != VK_NULL_HANDLE) {
@@ -1638,6 +1706,24 @@ int main(){
         // ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
         vkCmdEndRendering(cmd);
+
+        // M2: Transition images back to GENERAL layout for next frame's compute
+        VkImageMemoryBarrier2 backToGeneral[2]{};
+        for(int i = 0; i < 2; i++) {
+            backToGeneral[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            backToGeneral[i].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            backToGeneral[i].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            backToGeneral[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            backToGeneral[i].dstAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            backToGeneral[i].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            backToGeneral[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            backToGeneral[i].image = (i == 0) ? rhoImage : tempImage;
+            backToGeneral[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        }
+        VkDependencyInfo depBackToGeneral{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        depBackToGeneral.imageMemoryBarrierCount = 2;
+        depBackToGeneral.pImageMemoryBarriers = backToGeneral;
+        vkCmdPipelineBarrier2(cmd, &depBackToGeneral);
 
         VkImageMemoryBarrier2 toPresent{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
         toPresent.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;

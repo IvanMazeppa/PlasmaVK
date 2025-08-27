@@ -45,7 +45,10 @@
       "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-release --target shaders --config Release)",
       "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-release --target plasma_vk --config Release)",
       "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe -fshader-stage=compute shaders/splat_particles.comp -o shaders/splat_particles.comp.spv)",
-      "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe:*)"
+      "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe:*)",
+      "Bash(\"E:\\Program Files\\CLion 2025.2\\bin\\cmake\\win\\x64\\bin\\cmake.exe\" --build cmake-build-debug-visual-studio --target plasma_vk)",
+      "Bash(./Debug/plasma_vk.exe)",
+      "Bash(timeout:*)"
     ],
     "deny": [],
     "ask": []

@@ -20,6 +20,7 @@ layout(push_constant) uniform PC {
     float tempPow;      // Temperature radial falloff power (e.g., -0.75 for thin disk)
     float splatRadius;  // Particle splat radius in voxels
     uint particleCount; // Number of active particles
+    float massNorm;     // Mass normalization factor (1.0 / particleCount)
 } pc;
 
 void main() {
@@ -56,14 +57,16 @@ void main() {
     float radius = length(worldPos.xy);  // Radial distance in XY plane (disk-like)
     float temperature = pc.temp0 * pow(max(radius, 1e-3), pc.tempPow);
     
-    // Simple one-voxel splat (no atomic operations for now - will be fixed later with proper synchronization)
-    // Each particle contributes density += 1.0 and temperature
-    // Note: This is not thread-safe, but works for basic testing
+    // Mass-normalized splat: each particle contributes mass = massNorm
+    // This maintains constant total brightness regardless of particle count
     vec4 currentRho = imageLoad(rhoImg, voxelPos);
     vec4 currentTemp = imageLoad(tempImg, voxelPos);
     
-    imageStore(rhoImg, voxelPos, vec4(currentRho.x + 1.0, 0.0, 0.0, 0.0));
+    // Apply mass normalization to maintain consistent brightness
+    float particleMass = pc.massNorm;
+    imageStore(rhoImg, voxelPos, vec4(currentRho.x + particleMass, 0.0, 0.0, 0.0));
     
-    // Simple temperature accumulation (will be improved later)
-    imageStore(tempImg, voxelPos, vec4(max(currentTemp.x, temperature), 0.0, 0.0, 0.0));
+    // Weight temperature by mass for proper averaging
+    float weightedTemp = temperature * particleMass;
+    imageStore(tempImg, voxelPos, vec4(currentTemp.x + weightedTemp, 0.0, 0.0, 0.0));
 }
