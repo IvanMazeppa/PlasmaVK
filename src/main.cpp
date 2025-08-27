@@ -451,6 +451,80 @@ int main(){
         std::printf("Initialized %u particles (%.1f MB allocated for %u max) in 3D space\n",
                    PARTICLE_COUNT, (BUF_BYTES * 2) / (1024.0f * 1024.0f), MAX_PARTICLES);
     }
+
+    // ---- Milestone 1: 3D Volume Resources (rho, temp, brick occupancy) ----
+    const uint32_t VOL_RES = 256;                  // 256³ volume resolution
+    const uint32_t BRICK_SIZE = 64;               // 64³ voxels per brick
+    const uint32_t BRICKS_PER_AXIS = VOL_RES / BRICK_SIZE;  // 4 bricks per axis
+    const uint32_t TOTAL_BRICKS = BRICKS_PER_AXIS * BRICKS_PER_AXIS * BRICKS_PER_AXIS; // 64 bricks total
+    const uint32_t BRICK_OCCUPANCY_UINTS = (TOTAL_BRICKS + 31) / 32;  // 2 uints for 64 bits
+    
+    // Create 3D density texture (rho)
+    VkImage rhoImage = VK_NULL_HANDLE;
+    VmaAllocation rhoImageAlloc = VK_NULL_HANDLE;
+    VkImageView rhoImageView = VK_NULL_HANDLE;
+    
+    VkImageCreateInfo rhoImageCI{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    rhoImageCI.imageType = VK_IMAGE_TYPE_3D;
+    rhoImageCI.format = VK_FORMAT_R16_SFLOAT;
+    rhoImageCI.extent = { VOL_RES, VOL_RES, VOL_RES };
+    rhoImageCI.mipLevels = 1;
+    rhoImageCI.arrayLayers = 1;
+    rhoImageCI.samples = VK_SAMPLE_COUNT_1_BIT;
+    rhoImageCI.tiling = VK_IMAGE_TILING_OPTIMAL;
+    rhoImageCI.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    rhoImageCI.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    
+    VmaAllocationCreateInfo volumeAllocCI{};
+    volumeAllocCI.usage = VMA_MEMORY_USAGE_AUTO;
+    volumeAllocCI.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    
+    VK_CHECK(vmaCreateImage(allocator, &rhoImageCI, &volumeAllocCI, &rhoImage, &rhoImageAlloc, nullptr));
+    
+    VkImageViewCreateInfo rhoViewCI{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    rhoViewCI.image = rhoImage;
+    rhoViewCI.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    rhoViewCI.format = VK_FORMAT_R16_SFLOAT;
+    rhoViewCI.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    VK_CHECK(vkCreateImageView(device, &rhoViewCI, nullptr, &rhoImageView));
+    
+    // Create 3D temperature texture (temp)
+    VkImage tempImage = VK_NULL_HANDLE;
+    VmaAllocation tempImageAlloc = VK_NULL_HANDLE;
+    VkImageView tempImageView = VK_NULL_HANDLE;
+    
+    VkImageCreateInfo tempImageCI = rhoImageCI;  // Same parameters as rho
+    VK_CHECK(vmaCreateImage(allocator, &tempImageCI, &volumeAllocCI, &tempImage, &tempImageAlloc, nullptr));
+    
+    VkImageViewCreateInfo tempViewCI = rhoViewCI;
+    tempViewCI.image = tempImage;
+    VK_CHECK(vkCreateImageView(device, &tempViewCI, nullptr, &tempImageView));
+    
+    // Create volume sampler (linear, clamp)
+    VkSampler volumeSampler = VK_NULL_HANDLE;
+    VkSamplerCreateInfo samplerCI{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    samplerCI.magFilter = VK_FILTER_LINEAR;
+    samplerCI.minFilter = VK_FILTER_LINEAR;
+    samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    VK_CHECK(vkCreateSampler(device, &samplerCI, nullptr, &volumeSampler));
+    
+    // Create brick occupancy SSBO
+    const VkDeviceSize BRICK_OCCUPANCY_BYTES = BRICK_OCCUPANCY_UINTS * sizeof(uint32_t);
+    Buffer brickOccupancySSBO = make_ssbo(allocator, BRICK_OCCUPANCY_BYTES);
+    
+    // Initialize brick occupancy to zero
+    {
+        uint32_t* occupancy = reinterpret_cast<uint32_t*>(brickOccupancySSBO.info.pMappedData);
+        memset(occupancy, 0, BRICK_OCCUPANCY_BYTES);
+        vmaFlushAllocation(allocator, brickOccupancySSBO.alloc, 0, VK_WHOLE_SIZE);
+    }
+    
+    std::printf("[M1] Created volume resources: %dx%dx%d, %d bricks (%d bits), %.1f MB\n", 
+               VOL_RES, VOL_RES, VOL_RES, TOTAL_BRICKS, TOTAL_BRICKS,
+               (2 * VOL_RES * VOL_RES * VOL_RES * 2 + BRICK_OCCUPANCY_BYTES) / (1024.0f * 1024.0f));
     // Descriptors: set 0 => binding 0 pos SSBO, binding 1 vel SSBO
     VkDescriptorSetLayoutBinding b0{}; b0.binding=0; b0.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; b0.descriptorCount=1; 
     b0.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT; // Add fragment shader access for volume rendering
@@ -473,6 +547,78 @@ int main(){
     writes[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &velInfo, nullptr };
     vkUpdateDescriptorSets(device, (uint32_t)writes.size(), writes.data(), 0, nullptr);
 
+    // ---- Milestone 1: Descriptor Set=1 for Volume Rendering ----
+    // set=1: b0=rho storage image, b1=temp storage image, b2=brick occupancy SSBO
+    VkDescriptorSetLayoutBinding vb0{}, vb1{}, vb2{};
+    
+    // b0: rho texture (storage image for compute write)
+    vb0.binding = 0;
+    vb0.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    vb0.descriptorCount = 1;
+    vb0.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    
+    // b1: temp texture (storage image for compute write)
+    vb1.binding = 1;
+    vb1.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    vb1.descriptorCount = 1;
+    vb1.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    
+    // b2: brick occupancy SSBO
+    vb2.binding = 2;
+    vb2.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    vb2.descriptorCount = 1;
+    vb2.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    
+    std::array<VkDescriptorSetLayoutBinding, 3> volumeBinds{ vb0, vb1, vb2 };
+    VkDescriptorSetLayoutCreateInfo volumeDslCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    volumeDslCI.bindingCount = (uint32_t)volumeBinds.size();
+    volumeDslCI.pBindings = volumeBinds.data();
+    VkDescriptorSetLayout volumeSetLayout;
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &volumeDslCI, nullptr, &volumeSetLayout));
+    
+    // Create volume descriptor pool
+    std::array<VkDescriptorPoolSize, 2> volumePoolSizes{};
+    volumePoolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    volumePoolSizes[0].descriptorCount = 2;  // rho + temp
+    volumePoolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    volumePoolSizes[1].descriptorCount = 1;  // brick occupancy
+    
+    VkDescriptorPoolCreateInfo volumeDpCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    volumeDpCI.maxSets = 1;
+    volumeDpCI.poolSizeCount = (uint32_t)volumePoolSizes.size();
+    volumeDpCI.pPoolSizes = volumePoolSizes.data();
+    VkDescriptorPool volumeDpool;
+    VK_CHECK(vkCreateDescriptorPool(device, &volumeDpCI, nullptr, &volumeDpool));
+    
+    // Allocate volume descriptor set
+    VkDescriptorSetAllocateInfo volumeDsAI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    volumeDsAI.descriptorPool = volumeDpool;
+    volumeDsAI.descriptorSetCount = 1;
+    volumeDsAI.pSetLayouts = &volumeSetLayout;
+    VkDescriptorSet volumeDset;
+    VK_CHECK(vkAllocateDescriptorSets(device, &volumeDsAI, &volumeDset));
+    
+    // Update volume descriptors
+    VkDescriptorImageInfo rhoImageInfo{};
+    rhoImageInfo.sampler = VK_NULL_HANDLE;  // Storage images don't use samplers
+    rhoImageInfo.imageView = rhoImageView;
+    rhoImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    
+    VkDescriptorImageInfo tempImageInfo{};
+    tempImageInfo.sampler = VK_NULL_HANDLE;  // Storage images don't use samplers
+    tempImageInfo.imageView = tempImageView;
+    tempImageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    
+    VkDescriptorBufferInfo brickInfo{ brickOccupancySSBO.buf, 0, BRICK_OCCUPANCY_BYTES };
+    
+    std::array<VkWriteDescriptorSet, 3> volumeWrites{};
+    volumeWrites[0] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, volumeDset, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &rhoImageInfo, nullptr, nullptr };
+    volumeWrites[1] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, volumeDset, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &tempImageInfo, nullptr, nullptr };
+    volumeWrites[2] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, volumeDset, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &brickInfo, nullptr };
+    vkUpdateDescriptorSets(device, (uint32_t)volumeWrites.size(), volumeWrites.data(), 0, nullptr);
+
+    std::printf("[M1] Created volume descriptor set=1 with rho/temp storage images + brick occupancy\n");
+
     // Pipelines
     auto compBytes = load_spirv("shaders/particles.comp.spv");
     VkShaderModuleCreateInfo smCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -487,6 +633,120 @@ int main(){
     VkComputePipelineCreateInfo cpCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
     cpCI.stage = cs; cpCI.layout = compLayout;
     VkPipeline compPipe; VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpCI, nullptr, &compPipe));
+
+    // ---- Milestone 1: Create M1 Volume Compute Pipelines ----
+    
+    // 1) Splat Particles Pipeline (set=0 + set=1, worldToTex matrix push constants)
+    auto splatBytes = load_spirv("shaders/splat_particles.comp.spv");
+    VkShaderModuleCreateInfo splatSmCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    splatSmCI.codeSize = splatBytes.size() * sizeof(uint32_t);
+    splatSmCI.pCode = splatBytes.data();
+    VkShaderModule splatSM;
+    VK_CHECK(vkCreateShaderModule(device, &splatSmCI, nullptr, &splatSM));
+    
+    // Splat pipeline layout: set=0 (particles) + set=1 (volume) + push constants
+    std::array<VkDescriptorSetLayout, 2> splatSetLayouts{ setLayout, volumeSetLayout };
+    // sizes rounded up for safety across compilers
+    VkPushConstantRange splatPushRange{};
+    splatPushRange.offset = 0;
+    splatPushRange.size = 80;  // mat4 (64) + 4 scalars (16)
+    splatPushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    VkPipelineLayoutCreateInfo splatPlCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    splatPlCI.setLayoutCount = (uint32_t)splatSetLayouts.size();
+    splatPlCI.pSetLayouts = splatSetLayouts.data();
+    splatPlCI.pushConstantRangeCount = 1;
+    splatPlCI.pPushConstantRanges = &splatPushRange;
+    VkPipelineLayout splatLayout;
+    VK_CHECK(vkCreatePipelineLayout(device, &splatPlCI, nullptr, &splatLayout));
+    
+    VkPipelineShaderStageCreateInfo splatCs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+    splatCs.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    splatCs.module = splatSM;
+    splatCs.pName = "main";
+    
+    VkComputePipelineCreateInfo splatCpCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    splatCpCI.stage = splatCs;
+    splatCpCI.layout = splatLayout;
+    VkPipeline splatPipeline;
+    VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &splatCpCI, nullptr, &splatPipeline));
+    
+    // 2) Blur Pipeline (set=1 only, blur parameters push constants)
+    auto blurBytes = load_spirv("shaders/blur_1d.comp.spv");
+    VkShaderModuleCreateInfo blurSmCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    blurSmCI.codeSize = blurBytes.size() * sizeof(uint32_t);
+    blurSmCI.pCode = blurBytes.data();
+    VkShaderModule blurSM;
+    VK_CHECK(vkCreateShaderModule(device, &blurSmCI, nullptr, &blurSM));
+    
+    VkPushConstantRange blurPushRange{};
+    blurPushRange.offset = 0;
+    blurPushRange.size = 16;  // axis,kernel,strength (+pad)
+    blurPushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    // BLUR uses set=1, so we need a 2-set layout: [empty, volumeSetLayout]
+    // Create empty descriptor set layout for set=0
+    VkDescriptorSetLayoutCreateInfo emptyLayoutCI{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    emptyLayoutCI.bindingCount = 0;
+    emptyLayoutCI.pBindings = nullptr;
+    VkDescriptorSetLayout emptySetLayout;
+    VK_CHECK(vkCreateDescriptorSetLayout(device, &emptyLayoutCI, nullptr, &emptySetLayout));
+    
+    VkDescriptorSetLayout blurSets[] = { emptySetLayout, volumeSetLayout };
+    VkPipelineLayoutCreateInfo blurPlCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    blurPlCI.setLayoutCount = 2;
+    blurPlCI.pSetLayouts = blurSets;
+    blurPlCI.pushConstantRangeCount = 1;
+    blurPlCI.pPushConstantRanges = &blurPushRange;
+    VkPipelineLayout blurLayout;
+    VK_CHECK(vkCreatePipelineLayout(device, &blurPlCI, nullptr, &blurLayout));
+    
+    VkPipelineShaderStageCreateInfo blurCs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+    blurCs.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    blurCs.module = blurSM;
+    blurCs.pName = "main";
+    
+    VkComputePipelineCreateInfo blurCpCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    blurCpCI.stage = blurCs;
+    blurCpCI.layout = blurLayout;
+    VkPipeline blurPipeline;
+    VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &blurCpCI, nullptr, &blurPipeline));
+    
+    // 3) Build Occupancy Pipeline (set=1 only, occupancy parameters push constants)
+    auto occupancyBytes = load_spirv("shaders/build_occupancy.comp.spv");
+    VkShaderModuleCreateInfo occupancySmCI{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    occupancySmCI.codeSize = occupancyBytes.size() * sizeof(uint32_t);
+    occupancySmCI.pCode = occupancyBytes.data();
+    VkShaderModule occupancySM;
+    VK_CHECK(vkCreateShaderModule(device, &occupancySmCI, nullptr, &occupancySM));
+    
+    VkPushConstantRange occupancyPushRange{};
+    occupancyPushRange.offset = 0;
+    occupancyPushRange.size = 48;  // ivec3 + ivec3 + float (+pad)
+    occupancyPushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    
+    // OCCUPANCY uses set=1, so we reuse the empty layout: [empty, volumeSetLayout]
+    VkDescriptorSetLayout occupancySets[] = { emptySetLayout, volumeSetLayout };
+    VkPipelineLayoutCreateInfo occupancyPlCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    occupancyPlCI.setLayoutCount = 2;
+    occupancyPlCI.pSetLayouts = occupancySets;
+    occupancyPlCI.pushConstantRangeCount = 1;
+    occupancyPlCI.pPushConstantRanges = &occupancyPushRange;
+    VkPipelineLayout occupancyLayout;
+    VK_CHECK(vkCreatePipelineLayout(device, &occupancyPlCI, nullptr, &occupancyLayout));
+    
+    VkPipelineShaderStageCreateInfo occupancyCs{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+    occupancyCs.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    occupancyCs.module = occupancySM;
+    occupancyCs.pName = "main";
+    
+    VkComputePipelineCreateInfo occupancyCpCI{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    occupancyCpCI.stage = occupancyCs;
+    occupancyCpCI.layout = occupancyLayout;
+    VkPipeline occupancyPipeline;
+    VK_CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &occupancyCpCI, nullptr, &occupancyPipeline));
+    
+    std::printf("[M1] Created 3 volume compute pipelines: splat, blur, occupancy\n");
 
     // Create both vertex and mesh shader pipelines for comparison
     bool useMeshShaders = false; // Toggle for testing (will make dynamic later)
@@ -1032,6 +1292,139 @@ int main(){
         VkDependencyInfo depC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
         depC.memoryBarrierCount=1; depC.pMemoryBarriers=&mem;
         vkCmdPipelineBarrier2(cmd,&depC);
+
+        // ---- Milestone 1: Volume Compute Dispatches ----
+        
+        // Transition volume images from UNDEFINED to GENERAL and clear them
+        static bool firstVolumeUse = true;
+        if (firstVolumeUse) {
+            VkImageMemoryBarrier2 initBarrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            initBarrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+            initBarrier.srcAccessMask = 0;
+            initBarrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            initBarrier.dstAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            initBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            initBarrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            initBarrier.image = rhoImage;
+            initBarrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            
+            VkImageMemoryBarrier2 initBarrier2 = initBarrier;
+            initBarrier2.image = tempImage;
+            
+            std::array<VkImageMemoryBarrier2, 2> initBarriers{ initBarrier, initBarrier2 };
+            VkDependencyInfo initDep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            initDep.imageMemoryBarrierCount = (uint32_t)initBarriers.size();
+            initDep.pImageMemoryBarriers = initBarriers.data();
+            vkCmdPipelineBarrier2(cmd, &initDep);
+            
+            // Clear volumes to zero
+            VkClearColorValue clearValue = { {0.0f, 0.0f, 0.0f, 0.0f} };
+            VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            vkCmdClearColorImage(cmd, rhoImage, VK_IMAGE_LAYOUT_GENERAL, &clearValue, 1, &range);
+            vkCmdClearColorImage(cmd, tempImage, VK_IMAGE_LAYOUT_GENERAL, &clearValue, 1, &range);
+            
+            firstVolumeUse = false;
+        }
+        
+        // Calculate worldToTex matrix (transform sphere AABB [-shapeRadius,+shapeRadius]³ to [0,1]³)
+        float texScale = 1.0f / (2.0f * shapeRadius);
+        float texOffset = 0.5f;
+        glm::mat4 worldToTex = glm::mat4(1.0f);
+        worldToTex = glm::scale(worldToTex, glm::vec3(texScale));
+        worldToTex = glm::translate(worldToTex, glm::vec3(texOffset / texScale));
+        
+        // 1) Splat Particles: particles → density/temperature volume
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, splatPipeline);
+        std::array<VkDescriptorSet, 2> splatDescSets{ dset, volumeDset };
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, splatLayout, 0, 
+                               (uint32_t)splatDescSets.size(), splatDescSets.data(), 0, nullptr);
+        
+        struct SplatPC {
+            glm::mat4 worldToTex;
+            float temp0;
+            float tempPow;
+            float splatRadius;
+            uint32_t particleCount;
+        } splatPc{ worldToTex, 2000.0f, -0.75f, 1.0f, PARTICLE_COUNT };
+        
+        vkCmdPushConstants(cmd, splatLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(splatPc), &splatPc);
+        uint32_t splatGroups = (PARTICLE_COUNT + 128 - 1) / 128;
+        vkCmdDispatch(cmd, splatGroups, 1, 1);
+        
+        // Barrier: splat writes → blur reads (image storage → image storage)
+        VkImageMemoryBarrier2 volBarrier1{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+        volBarrier1.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        volBarrier1.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        volBarrier1.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        volBarrier1.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+        volBarrier1.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        volBarrier1.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        volBarrier1.image = rhoImage;
+        volBarrier1.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        
+        VkImageMemoryBarrier2 volBarrier2 = volBarrier1;
+        volBarrier2.image = tempImage;
+        
+        VkDependencyInfo depVol1{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        std::array<VkImageMemoryBarrier2, 2> volBarriers1{ volBarrier1, volBarrier2 };
+        depVol1.imageMemoryBarrierCount = (uint32_t)volBarriers1.size();
+        depVol1.pImageMemoryBarriers = volBarriers1.data();
+        vkCmdPipelineBarrier2(cmd, &depVol1);
+        
+        // 2) Blur passes: 3-pass separable blur (X, Y, Z)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, blurPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, blurLayout, 1, 1, &volumeDset, 0, nullptr);
+        
+        // Note: For proper blur, we'd need ping-pong textures. For now, apply blur in-place (simpler but less correct)
+        for (int axis = 0; axis < 3; axis++) {
+            struct BlurPC {
+                int axis;
+                int kernelSize;
+                float strength;
+                int _pad;  // 16-byte alignment
+            } blurPc{ axis, 3, 0.5f, 0 };
+            
+            vkCmdPushConstants(cmd, blurLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(blurPc), &blurPc);
+            uint32_t blurGroups = (VOL_RES + 8 - 1) / 8;  // 8x8x8 workgroup size
+            vkCmdDispatch(cmd, blurGroups, blurGroups, blurGroups);
+            
+            // Barrier between blur passes
+            if (axis < 2) {
+                vkCmdPipelineBarrier2(cmd, &depVol1);
+            }
+        }
+        
+        // 3) Build occupancy: analyze volume → brick occupancy
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occupancyPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occupancyLayout, 1, 1, &volumeDset, 0, nullptr);
+        
+        struct OccupancyPC {
+            glm::ivec3 volumeSize; int _pad0;   // 16
+            glm::ivec3 brickSize; float threshold; // next 16 + 16 (packed with pad)
+        } occupancyPc{ {VOL_RES, VOL_RES, VOL_RES}, 0, {BRICK_SIZE, BRICK_SIZE, BRICK_SIZE}, 0.01f };
+        
+        vkCmdPushConstants(cmd, occupancyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(occupancyPc), &occupancyPc);
+        // Dispatch one workgroup per brick: 4x4x4 workgroups for 4³ bricks
+        vkCmdDispatch(cmd, BRICKS_PER_AXIS, BRICKS_PER_AXIS, BRICKS_PER_AXIS);
+        
+        // Final barrier: volume compute → fragment read
+        VkMemoryBarrier2 volMemFinal{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+        volMemFinal.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        volMemFinal.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        volMemFinal.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        volMemFinal.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        
+        VkDependencyInfo depVolFinal{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        depVolFinal.memoryBarrierCount = 1;
+        depVolFinal.pMemoryBarriers = &volMemFinal;
+        vkCmdPipelineBarrier2(cmd, &depVolFinal);
+        
+        static bool loggedOnceVolume = false;
+        if (!loggedOnceVolume) {
+            std::printf("[M1] Volume compute: %d particle groups → %dx%dx%d volume → %dx%dx%d bricks\n", 
+                       splatGroups, VOL_RES, VOL_RES, VOL_RES, BRICKS_PER_AXIS, BRICKS_PER_AXIS, BRICKS_PER_AXIS);
+            loggedOnceVolume = true;
+        }
 
         // RENDER (dynamic rendering)
         VkImageLayout oldLayout = firstUsePerImage[idx] ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;

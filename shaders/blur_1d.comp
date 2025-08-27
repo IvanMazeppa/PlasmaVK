@@ -1,0 +1,87 @@
+// shaders/blur_1d.comp
+// Milestone 1: Separable 1D blur for volume smoothing (X/Y/Z passes)
+#version 460
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+// Volume images (blur density field only for now)
+layout(set = 1, binding = 0, r16f) uniform image3D rhoImg;
+
+// Push constants for blur parameters
+layout(push_constant) uniform PC {
+    int axis;          // 0=X, 1=Y, 2=Z
+    int kernelSize;    // Blur kernel size (e.g., 3, 5, 7)
+    float strength;    // Blur strength multiplier
+} pc;
+
+// Simple 3-tap kernel weights (can be expanded)
+const float k3[3] = float[](0.25, 0.5, 0.25);
+const float k5[5] = float[](0.06, 0.24, 0.40, 0.24, 0.06);
+
+void main() {
+    ivec3 imageSize = imageSize(rhoImg);
+    ivec3 coord = ivec3(gl_GlobalInvocationID.xyz);
+    
+    // Bounds check
+    if (any(greaterThanEqual(coord, imageSize))) {
+        return;
+    }
+    
+    // Store original value for mixing
+    vec4 original = imageLoad(rhoImg, coord);
+    vec4 result = vec4(0.0);
+    float weightSum = 0.0;
+    
+    // Choose kernel based on size
+    if (pc.kernelSize == 3) {
+        // 3-tap kernel
+        for (int i = -1; i <= 1; i++) {
+            ivec3 sampleCoord = coord;
+            
+            // Apply offset along the specified axis
+            if (pc.axis == 0) {
+                sampleCoord.x = clamp(coord.x + i, 0, imageSize.x - 1);
+            } else if (pc.axis == 1) {
+                sampleCoord.y = clamp(coord.y + i, 0, imageSize.y - 1);
+            } else if (pc.axis == 2) {
+                sampleCoord.z = clamp(coord.z + i, 0, imageSize.z - 1);
+            }
+            
+            float weight = k3[i + 1];
+            result += weight * imageLoad(rhoImg, sampleCoord);
+            weightSum += weight;
+        }
+    } else if (pc.kernelSize == 5) {
+        // 5-tap kernel
+        for (int i = -2; i <= 2; i++) {
+            ivec3 sampleCoord = coord;
+            
+            // Apply offset along the specified axis
+            if (pc.axis == 0) {
+                sampleCoord.x = clamp(coord.x + i, 0, imageSize.x - 1);
+            } else if (pc.axis == 1) {
+                sampleCoord.y = clamp(coord.y + i, 0, imageSize.y - 1);
+            } else if (pc.axis == 2) {
+                sampleCoord.z = clamp(coord.z + i, 0, imageSize.z - 1);
+            }
+            
+            float weight = k5[i + 2];
+            result += weight * imageLoad(rhoImg, sampleCoord);
+            weightSum += weight;
+        }
+    } else {
+        // Fallback: no blur (copy)
+        result = original;
+        weightSum = 1.0;
+    }
+    
+    // Normalize and apply strength
+    if (weightSum > 0.0) {
+        result /= weightSum;
+        
+        // Mix between original and blurred based on strength
+        result = mix(original, result, pc.strength);
+    }
+    
+    imageStore(rhoImg, coord, result);
+}

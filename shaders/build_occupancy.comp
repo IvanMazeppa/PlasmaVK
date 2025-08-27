@@ -1,0 +1,83 @@
+// shaders/build_occupancy.comp
+// Milestone 1: Build brick occupancy for empty-space skipping
+#version 460
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+// Volume texture to analyze
+layout(set = 1, binding = 0, r16f) uniform image3D rhoImg;
+
+// Brick occupancy buffer
+layout(std430, set = 1, binding = 2) buffer BrickOccupancy {
+    uint bits[];
+};
+
+// Push constants for occupancy parameters
+layout(push_constant) uniform PC {
+    ivec3 volumeSize;    // Volume dimensions (e.g., 256³)
+    ivec3 brickSize;     // Brick dimensions (e.g., 64³)
+    float threshold;     // Occupancy threshold (e.g., 0.01)
+} pc;
+
+// Shared memory for workgroup-level reduction (use uint to avoid float atomic issues)
+shared uint localMaxInt;
+
+void main() {
+    ivec3 brickIndex = ivec3(gl_WorkGroupID);           // Which brick (4x4x4 total bricks)
+    ivec3 brickBaseCoord = brickIndex * pc.brickSize;   // Base coordinate of this brick
+    
+    // Initialize shared memory on first thread
+    if (gl_LocalInvocationIndex == 0) {
+        localMaxInt = 0u;
+    }
+    barrier();
+    
+    // Each thread scans a portion of the brick
+    float threadMax = 0.0;
+    
+    // Iterate through voxels in this brick
+    // Each thread covers multiple voxels since brick is 64³ but workgroup is 4³
+    ivec3 threadsPerBrick = ivec3(gl_WorkGroupSize);
+    ivec3 voxelsPerThread = (pc.brickSize + threadsPerBrick - ivec3(1)) / threadsPerBrick;
+    
+    for (int z = 0; z < voxelsPerThread.z; z++) {
+        for (int y = 0; y < voxelsPerThread.y; y++) {
+            for (int x = 0; x < voxelsPerThread.x; x++) {
+                ivec3 localOffset = ivec3(x, y, z);
+                ivec3 threadOffset = ivec3(gl_LocalInvocationID) * voxelsPerThread;
+                ivec3 voxelCoord = brickBaseCoord + threadOffset + localOffset;
+                
+                // Bounds check
+                if (any(greaterThanEqual(voxelCoord, pc.volumeSize))) {
+                    continue;
+                }
+                
+                // Sample density value
+                float density = imageLoad(rhoImg, voxelCoord).x;
+                threadMax = max(threadMax, density);
+            }
+        }
+    }
+    
+    // Convert float to uint and atomic max to shared memory (scaled by 1000 for precision)
+    uint threadMaxInt = uint(threadMax * 1000.0);
+    atomicMax(localMaxInt, threadMaxInt);
+    barrier();
+    
+    // First thread in workgroup writes result to global buffer
+    if (gl_LocalInvocationIndex == 0) {
+        // Calculate linear brick index
+        ivec3 bricksPerAxis = (pc.volumeSize + pc.brickSize - ivec3(1)) / pc.brickSize;
+        uint brickLinearIndex = brickIndex.x + 
+                               bricksPerAxis.x * (brickIndex.y + 
+                               bricksPerAxis.y * brickIndex.z);
+        
+        // Convert back to float and compare threshold
+        float localMax = float(localMaxInt) / 1000.0;
+        if (localMax > pc.threshold) {
+            uint wordIndex = brickLinearIndex / 32u;
+            uint bitIndex = brickLinearIndex % 32u;
+            atomicOr(bits[wordIndex], 1u << bitIndex);
+        }
+    }
+}

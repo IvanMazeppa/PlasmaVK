@@ -104,6 +104,10 @@ set(SHADER_OUTPUTS
         ${SHADER_BIN_DIR}/volume_raymarch.frag.spv      # Volumetric raymarching
         ${SHADER_BIN_DIR}/wireframe.vert.spv            # Wireframe confinement volume
         ${SHADER_BIN_DIR}/wireframe.frag.spv            # Wireframe confinement volume
+        # Milestone 1: 3D Volume Field Compute Shaders
+        ${SHADER_BIN_DIR}/splat_particles.comp.spv     # Convert particles to density field
+        ${SHADER_BIN_DIR}/blur_1d.comp.spv              # 3-pass separable blur
+        ${SHADER_BIN_DIR}/build_occupancy.comp.spv      # Build brick occupancy for empty-space skipping
 )
 
 # Try to find glslc in multiple locations
@@ -199,6 +203,31 @@ if (TARGET Vulkan::glslc OR GLSLC_EXECUTABLE)
             -o ${SHADER_BIN_DIR}/wireframe.frag.spv
             DEPENDS ${SHADER_SRC_DIR}/wireframe.frag
             COMMENT "Compiling wireframe.frag (wireframe confinement volume)"
+            VERBATIM)
+
+    # Milestone 1: 3D Volume Field Compute Shaders
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/splat_particles.comp.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=compute
+            ${SHADER_SRC_DIR}/splat_particles.comp
+            -o ${SHADER_BIN_DIR}/splat_particles.comp.spv
+            DEPENDS ${SHADER_SRC_DIR}/splat_particles.comp
+            COMMENT "Compiling splat_particles.comp (M1: particle to density field)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/blur_1d.comp.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=compute
+            ${SHADER_SRC_DIR}/blur_1d.comp
+            -o ${SHADER_BIN_DIR}/blur_1d.comp.spv
+            DEPENDS ${SHADER_SRC_DIR}/blur_1d.comp
+            COMMENT "Compiling blur_1d.comp (M1: 3-pass separable blur)"
+            VERBATIM)
+
+    add_custom_command(OUTPUT ${SHADER_BIN_DIR}/build_occupancy.comp.spv
+            COMMAND ${GLSLC_CMD} -fshader-stage=compute
+            ${SHADER_SRC_DIR}/build_occupancy.comp
+            -o ${SHADER_BIN_DIR}/build_occupancy.comp.spv
+            DEPENDS ${SHADER_SRC_DIR}/build_occupancy.comp
+            COMMENT "Compiling build_occupancy.comp (M1: brick occupancy for empty-space skipping)"
             VERBATIM)
 
     add_custom_target(shaders ALL DEPENDS ${SHADER_OUTPUTS})

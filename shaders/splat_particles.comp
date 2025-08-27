@@ -1,0 +1,69 @@
+// shaders/splat_particles.comp
+// Milestone 1: Convert particles to 3D density (rho) and temperature (temp) fields
+#version 460
+
+layout(local_size_x = 128) in;
+
+// Set 0: Particle SSBOs (same as existing particle system)
+layout(std430, set = 0, binding = 0) readonly buffer Positions {
+    vec4 pos[];
+};
+
+// Set 1: Volume textures and brick occupancy
+layout(set = 1, binding = 0, r16f) uniform image3D rhoImg;
+layout(set = 1, binding = 1, r16f) uniform image3D tempImg;
+
+// Push constants for volume parameters
+layout(push_constant) uniform PC {
+    mat4 worldToTex;    // Transform world space [sphere AABB] to [0,1]³
+    float temp0;        // Base temperature
+    float tempPow;      // Temperature radial falloff power (e.g., -0.75 for thin disk)
+    float splatRadius;  // Particle splat radius in voxels
+    uint particleCount; // Number of active particles
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    
+    // Bounds check
+    if (i >= pc.particleCount) {
+        return;
+    }
+    
+    // Get world space particle position
+    vec3 worldPos = pos[i].xyz;
+    
+    // Transform to texture coordinates [0,1]³
+    vec4 texCoords4 = pc.worldToTex * vec4(worldPos, 1.0);
+    vec3 texCoords = texCoords4.xyz / texCoords4.w;  // Homogeneous divide
+    
+    // Bounds check - skip particles outside volume
+    if (any(lessThan(texCoords, vec3(0.0))) || any(greaterThan(texCoords, vec3(1.0)))) {
+        return;
+    }
+    
+    // Convert to voxel coordinates
+    ivec3 volumeSize = imageSize(rhoImg);
+    vec3 voxelPosf = texCoords * vec3(volumeSize);
+    ivec3 voxelPos = ivec3(voxelPosf);
+    
+    // Bounds check for voxel coordinates
+    if (any(lessThan(voxelPos, ivec3(0))) || any(greaterThanEqual(voxelPos, volumeSize))) {
+        return;
+    }
+    
+    // Calculate temperature based on radial distance from origin
+    float radius = length(worldPos.xy);  // Radial distance in XY plane (disk-like)
+    float temperature = pc.temp0 * pow(max(radius, 1e-3), pc.tempPow);
+    
+    // Simple one-voxel splat (no atomic operations for now - will be fixed later with proper synchronization)
+    // Each particle contributes density += 1.0 and temperature
+    // Note: This is not thread-safe, but works for basic testing
+    vec4 currentRho = imageLoad(rhoImg, voxelPos);
+    vec4 currentTemp = imageLoad(tempImg, voxelPos);
+    
+    imageStore(rhoImg, voxelPos, vec4(currentRho.x + 1.0, 0.0, 0.0, 0.0));
+    
+    // Simple temperature accumulation (will be improved later)
+    imageStore(tempImg, voxelPos, vec4(max(currentTemp.x, temperature), 0.0, 0.0, 0.0));
+}
