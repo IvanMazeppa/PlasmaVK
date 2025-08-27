@@ -26,7 +26,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
-// Simple custom UI overlay (no external dependencies)
+// Simple on-screen text overlay (no external UI dependencies)
 
 // Header-only VMA (implementation is in vma_impl.cpp)
 #include <vma/vk_mem_alloc.h>
@@ -112,6 +112,12 @@ int main(){
     static float* g_restitution = nullptr;
     static uint32_t* g_particleCount = nullptr;
     
+    // Global camera variables
+    static float g_camYaw = 0.0f;
+    static float g_camPitch = 0.0f; 
+    static float g_camDist = 8.0f;
+    static glm::vec3 g_camTarget(0.0f, 0.0f, 0.0f);
+    
     // Keyboard callback for shape switching
     auto key_callback = [](GLFWwindow* window, int key, int scancode, int action, int mods) {
         if (action == GLFW_PRESS && g_shapeType && g_shapeParams && g_particleSize && g_restitution && g_particleCount) {
@@ -170,6 +176,13 @@ int main(){
                     *g_particleCount = std::max(*g_particleCount - 1000u, 100u); // Min 100 particles
                     std::printf("[Particles] Count: %u\n", *g_particleCount);
                     break;
+                case GLFW_KEY_R: // Reset camera
+                    g_camYaw = 0.0f;
+                    g_camPitch = 0.0f;
+                    g_camDist = 8.0f;
+                    g_camTarget = glm::vec3(0.0f, 0.0f, 0.0f);
+                    std::printf("[Camera] Reset to defaults\n");
+                    break;
                 case GLFW_KEY_ESCAPE:
                     glfwSetWindowShouldClose(window, GLFW_TRUE);
                     break;
@@ -179,7 +192,60 @@ int main(){
     
     glfwSetKeyCallback(win, key_callback);
     
-    // ImGui removed to fix white screen
+    // Camera control variables
+    static double lastMouseX = 0.0, lastMouseY = 0.0;
+    static bool firstMouse = true;
+    static bool mouseRightDown = false, mouseMiddleDown = false;
+    
+    // Mouse button callback for camera controls
+    glfwSetMouseButtonCallback(win, [](GLFWwindow* window, int button, int action, int mods) {
+        if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+            mouseRightDown = (action == GLFW_PRESS);
+            firstMouse = true;
+        }
+        if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+            mouseMiddleDown = (action == GLFW_PRESS);
+            firstMouse = true;
+        }
+    });
+    
+    // Scroll callback for zoom
+    glfwSetScrollCallback(win, [](GLFWwindow* window, double xoffset, double yoffset) {
+        g_camDist = std::max(0.5f, g_camDist - (float)yoffset * 0.5f);
+        std::printf("[Camera] Distance: %.2f\n", g_camDist);
+    });
+    
+    // Mouse movement callback for orbit/pan
+    glfwSetCursorPosCallback(win, [](GLFWwindow* window, double xpos, double ypos) {
+        
+        if (firstMouse) {
+            lastMouseX = xpos;
+            lastMouseY = ypos;
+            firstMouse = false;
+            return;
+        }
+        
+        double deltaX = xpos - lastMouseX;
+        double deltaY = ypos - lastMouseY;
+        lastMouseX = xpos;
+        lastMouseY = ypos;
+        
+        const float sensitivity = 0.005f;
+        
+        if (mouseRightDown) {
+            // Orbit camera around target
+            g_camYaw += (float)deltaX * sensitivity;
+            g_camPitch = std::clamp(g_camPitch - (float)deltaY * sensitivity, -1.5f, 1.5f);
+        }
+        else if (mouseMiddleDown) {
+            // Pan camera target
+            float moveSpeed = g_camDist * 0.001f;
+            glm::vec3 right = glm::vec3(cos(g_camYaw), 0, -sin(g_camYaw));
+            glm::vec3 up = glm::vec3(0, 1, 0);
+            g_camTarget -= right * (float)deltaX * moveSpeed;
+            g_camTarget += up * (float)deltaY * moveSpeed;
+        }
+    });
 
     VK_CHECK(volkInitialize()); // loader + global funcs
     // WSI extensions from GLFW
@@ -856,11 +922,7 @@ int main(){
     int frameCount = 0;
     float currentFPS = 0.0f;
 
-    // Camera state
-    static float camYaw = 0.0f;
-    static float camPitch = 0.0f; 
-    static float camDist = 8.0f;
-    static glm::vec3 camTarget(0.0f, 0.0f, 0.0f);
+    // Camera state - using global variables defined above
     
     // Simulation parameters - now UI-controlled
     static int currentShape = 0;        // Use sphere for simplicity
@@ -885,25 +947,36 @@ int main(){
         auto now = std::chrono::steady_clock::now();
         if (std::chrono::duration<float>(now - lastUIUpdate).count() > 2.0f) {
             system("cls"); // Clear screen on Windows (use "clear" on Linux)
-            std::printf("=== PLASMA PARTICLE SYSTEM ===\n");
-            std::printf("Particles: %u / %u max\n", PARTICLE_COUNT, MAX_PARTICLES);
-            std::printf("Shape: %s (radius: %.1f)\n", 
+            std::printf("╔══════════════════════════════════════════════════════════╗\n");
+            std::printf("║                    PLASMA PARTICLE SYSTEM                ║\n");
+            std::printf("╠══════════════════════════════════════════════════════════╣\n");
+            std::printf("║ PERFORMANCE                                              ║\n");
+            std::printf("║   FPS: %.1f                                             ║\n", currentFPS);
+            std::printf("║   Particles: %u / %u max                              ║\n", PARTICLE_COUNT, MAX_PARTICLES);
+            std::printf("║                                                          ║\n");
+            std::printf("║ PHYSICS                                                  ║\n");
+            std::printf("║   Shape: %s (radius: %.1f)                             ║\n", 
                        currentShape == 0 ? "Sphere" : (currentShape == 1 ? "Torus" : "Cube"), 
                        shapeRadius);
-            std::printf("Particle Size: %.1f\n", particleSize);
-            std::printf("Restitution: %.1f\n", restitution);
-            std::printf("FPS: %.1f\n", currentFPS);
-            std::printf("\nCONTROLS:\n");
-            std::printf("1/2/3: Switch shape | +/-: Size | Q/A: Particle size\n");
-            std::printf("W/S: Restitution | E/D: Particle count (+/-1000) | ESC: Exit\n");
-            std::printf("===========================\n");
+            std::printf("║   Particle Size: %.1f                                   ║\n", particleSize);
+            std::printf("║   Restitution: %.1f                                     ║\n", restitution);
+            std::printf("║                                                          ║\n");
+            std::printf("║ CAMERA                                                   ║\n");
+            std::printf("║   Distance: %.1f  Yaw: %.2f  Pitch: %.2f               ║\n", g_camDist, g_camYaw, g_camPitch);
+            std::printf("║   Target: (%.1f, %.1f, %.1f)                          ║\n", g_camTarget.x, g_camTarget.y, g_camTarget.z);
+            std::printf("║                                                          ║\n");
+            std::printf("║ CONTROLS                                                 ║\n");
+            std::printf("║   Mouse: RMB=Orbit | MMB=Pan | Wheel=Zoom              ║\n");
+            std::printf("║   Keyboard: 1/2/3=Shape | +/-=Size | Q/A=Particle      ║\n");
+            std::printf("║             W/S=Bounce | E/D=Count | R=Reset | ESC=Exit ║\n");
+            std::printf("╚══════════════════════════════════════════════════════════╝\n");
             lastUIUpdate = now;
         }
         
         // Simple automatic camera rotation for now (TODO: add mouse controls)
         auto currentTime = std::chrono::steady_clock::now();
         float time = std::chrono::duration<float>(currentTime - t0).count();
-        camYaw = time * 0.3f;  // Slow rotation
+        g_camYaw = time * 0.3f;  // Slow rotation
 
         int fbW=0, fbH=0; glfwGetFramebufferSize(win,&fbW,&fbH);
         if(fbW==0||fbH==0){
@@ -1046,16 +1119,16 @@ int main(){
                 float particleSize; // Particle size multiplier
             } meshPC;
 
-            // Compute camera position from yaw/pitch/distance
+            // Compute camera position from yaw/pitch/distance using global variables
             glm::vec3 camPos;
-            camPos.x = camDist * cos(camPitch) * sin(camYaw);
-            camPos.y = camDist * sin(camPitch);
-            camPos.z = camDist * cos(camPitch) * cos(camYaw);
-            camPos += camTarget;
+            camPos.x = g_camDist * cos(g_camPitch) * sin(g_camYaw);
+            camPos.y = g_camDist * sin(g_camPitch);
+            camPos.z = g_camDist * cos(g_camPitch) * cos(g_camYaw);
+            camPos += g_camTarget;
             
             // Create view and projection matrices using GLM
             float aspect = (float)extent.width / (float)extent.height;
-            glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 view = glm::lookAt(camPos, g_camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
             glm::mat4 proj = glm::perspective(glm::radians(60.0f), aspect, 0.1f, 100.0f);
             
             // Combine into view-projection matrix

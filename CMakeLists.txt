@@ -14,7 +14,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Vulkan REQUIRED COMPONENTS glslc)                # Vulkan loader + SDK (+ glslc if present)
 find_package(glfw3 CONFIG REQUIRED)                           # target: glfw
 find_package(glm CONFIG REQUIRED)                             # target: glm::glm
-# No additional UI library needed for simple overlay
+# Using simple text overlay instead of complex UI library
 find_package(volk CONFIG REQUIRED)                            # headers target: volk::volk_headers
 find_package(vk-bootstrap CONFIG REQUIRED)                    # target: vk-bootstrap::vk-bootstrap
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)           # target: GPUOpen::VulkanMemoryAllocator

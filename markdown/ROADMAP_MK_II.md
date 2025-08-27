@@ -1,324 +1,283 @@
-Ben, love this pivot. Let’s build your **accretion-disk renderer** in tight, rewarding steps—each milestone gives you a visible upgrade you can enjoy while we climb to “cinematic plasma”. I’ll keep everything **Claude-ready**: short, punchy prompts that you can paste into Claude Opus 4.1, plus the why/what to check.
 
----
 
-# Roadmap (6 milestones → pretty pictures fast)
+# Accretion-Disk Renderer — Final Roadmap (Hybrid + RTX)
 
-## M0 – Baseline sanity (1–2 sessions)
+## M0 — Stable Core (you’re basically here)
 
-**Goal:** lock in the stable core so later wins don’t wobble.
-**What you’ll see:** your current particles draw; no more “vertical strand”; camera orbit/pan/zoom feels right.
+**Goal:** solid camera, clean state, correct barriers.
+**Result:** smooth orbit/pan/zoom, particles draw correctly, no “vertical strip”.
 
-### Paste to Claude (M0)
+**Paste to Claude / GPT-5**
 
 ```
-Context: PlasmaVK Vulkan 1.4 project. Keep existing descriptor set 0:
-- binding0 = positions SSBO (vec4), binding1 = velocities SSBO (vec4)
-- stageFlags include COMPUTE|VERTEX|MESH|FRAGMENT.
-
+Context: Vulkan 1.4 app with particle SSBOs and a volume pass.
 Tasks:
-1) Camera controls: orbit (RMB drag yaw/pitch), pan (MMB drag), zoom (wheel). Compute view, proj, viewProj per-frame. Push to particle render path (VS and mesh shader) via push constants: { mat4 viewProj, vec4 camRight, vec4 camUp, float pointSize }.
-
-2) Billboard in VS: compute worldPos = pos[id].xyz; corner = {±1,±1}; worldCorner = worldPos + camRight*corner.x*pointSize + camUp*corner.y*pointSize; gl_Position = viewProj*vec4(worldCorner,1).
-
-3) Dynamic state: all graphics pipelines use dynamic viewport+scissor. After binding EACH pipeline (volume, wireframe, particles) call vkCmdSetViewport/Scissor with full framebuffer.
-
-4) Barrier fix after compute: srcStage=COMPUTE, srcAccess=SHADER_WRITE, dstStage=VERTEX|MESH|FRAGMENT, dstAccess=SHADER_READ (vkCmdPipelineBarrier2).
-
-5) Debug labels: name pipelines/buffers via vkSetDebugUtilsObjectNameEXT. Add vkCmdBegin/EndDebugUtilsLabel around each pass.
+1) Camera: implement orbit (RMB), pan (MMB), zoom (wheel). Compute view, proj, viewProj.
+2) Billboard VS/mesh: use world-space particle pos; make quads face camera via camRight/camUp; multiply by viewProj.
+3) Dynamic state: ensure all graphics pipelines enable dynamic viewport+scissor; after binding ANY pipeline, call vkCmdSetViewport/Scissor to full framebuffer.
+4) Sync: after compute that writes SSBOs/volumes, insert vkCmdPipelineBarrier2:
+   - srcStage=COMPUTE, srcAccess=SHADER_WRITE
+   - dstStage=VERTEX|MESH|FRAGMENT, dstAccess=SHADER_READ.
+5) Debug: name objects with vkSetDebugUtilsObjectNameEXT; add debug labels around passes.
 ```
-
-**Quick checks**
-
-* Orbit/pan/zoom works.
-* No validation errors.
-* No skinny vertical strip (scissor fixed).
 
 ---
 
-## M1 – Disc as a 3D field (ρ, T) from particles (instant “nebula” look)
+## M1 — 3D Fields From Particles (ρ, T) → instant “nebula”
 
-**Goal:** create 3D **density ρ** and **temperature T** volumes your ray marcher can sample.
-**What you’ll see:** a glowing fog that matches your particle cloud (already pretty).
+**Goal:** create **density ρ** and **temperature T** 3D textures from your particles.
+**Result:** a coherent glowing fog that matches your cloud; this is the source for volume rendering.
 
-### Paste to Claude (M1)
+**Paste to Claude / GPT-5**
 
 ```
-Add volume resources:
-- 3D textures: R16F density (rhoTex), R16F temperature (tempTex), size 256^3, clamp, linear.
-- SSBO occupancy bitmask for bricking: bricks=64^3/8 bytes.
+Add resources:
+- 3D textures: rhoTex (R16F), tempTex (R16F). Start at 256³. clamp, linear.
+- SSBO brickOccupancy: 1 bit per 64³ brick (or your chosen brick size).
 
-Compute pass "splat_particles.comp":
-- For each particle, map worldPos to [0,1]^3 tex coords, then to voxel.
-- Tile into 8x8x8 blocks in shared memory: accumulate density; atomicAdd to global after tile reduce.
-- Temperature: initialize as T0*(r/r0)^(-3/4) (use radius from center in world), atomicAdd similarly.
+Compute "splat":
+- Map each particle world pos to [0,1]³; compute voxel index.
+- Use 8³ or 16³ shared-memory tiles: accumulate to LDS, then atomicAdd to global rho.
+- Initialize temperature by analytic profile (e.g., thin-disk-ish: T(r) ~ r^(-3/4) or constant for now).
 
-Blur:
-- Three-pass separable blur on rhoTex (compute): X, Y, Z with small kernel (e.g., [1,2,1]).
-- Optionally blur tempTex lightly.
+Compute "blur":
+- Separable Gaussian/box blur on rho (X/Y/Z passes). Optional light blur on temp.
 
-Occupancy:
-- Build 64^3 brick mask: set bit if max rho in brick > threshold.
+Compute "occupancy":
+- For each brick, set bit if max rho > threshold.
 
 Descriptors:
-- Bind rhoTex/tempTex as sampledImage3D in fragment.
-- Keep existing SSBOs and add occupancy SSBO.
-- Barrier: compute → fragment (SHADER_WRITE → SAMPLED_READ).
+- Bind rhoTex/tempTex as sampled image3D in the fragment (volume) pass.
+- Add brickOccupancy SSBO.
+- Barrier: compute → fragment (SHADER_WRITE→SAMPLED_READ).
 ```
 
-**UI knobs (add to a simple ImGui pane)**
-
-* Voxel size (resolution dropdown: 128³/256³).
-* Splat radius / blur strength.
-* Density threshold for occupancy.
-* Disk inner/outer radius (for temp init).
-
-**Quick checks**
-
-* Slice debug view: show a Z slice of ρ and T (just for dev).
-* CPU prints: % occupied bricks.
+**UI knobs:** resolution (128³/256³), splat radius, blur strength, occupancy threshold.
 
 ---
 
-## M2 – Proper emission + absorption raymarch (beautiful & stable)
+## M2 — Proper Emission + Absorption Raymarch
 
-**Goal:** replace the toy marcher with front-to-back **emission/absorption** integration.
-**What you’ll see:** depth, self-attenuation, natural glow (already “space-screenshot” quality).
+**Goal:** front-to-back integration of **emission with absorption**.
+**Result:** depth, self-attenuation, stable filmic glow (first “wow”).
 
-### Paste to Claude (M2)
+**Paste to Claude / GPT-5**
 
 ```
-Fragment raymarch (volume_raymarch.frag):
-Uniforms:
-- sampler3D rhoTex, tempTex
-- push: invViewProj (mat4), cameraPos (vec3), stepBase, maxSteps, kappa, exposure
-
-Per-pixel:
-1) Reconstruct world ray from invViewProj.
-2) Intersect ray with volume AABB; t=entry..exit.
-3) March front-to-back with trapezoid or midpoint integration:
-   Tr = 1; L = vec3(0)
-   for i in 0..maxSteps and t<exit and Tr>1e-3:
+Fragment volume integrator:
+Uniforms/push: invViewProj, cameraPos, stepBase, maxSteps, kappa, exposure.
+1) Reconstruct world ray; intersect with volume AABB.
+2) March with trapezoid/midpoint:
+   L = vec3(0); Tr = 1;
+   for i=0..maxSteps and t<exit and Tr>1e-3:
      P = camPos + t*dir
      rho = sample(rhoTex,P); T = sample(tempTex,P)
      sigma_t = kappa * rho
-     j = emission_rgb(rho,T)    // start with blackbody LUT (1D texture)
-     ds = adaptiveStep(P, dir, stepBase) // constant for now; adaptive in M3
+     j = emission_rgb(rho,T)  // start with blackbody 1D LUT
+     ds = stepBase            // adaptive later
      L += Tr * j * ds
      Tr *= exp(-sigma_t * ds)
      t += ds
-4) Blue-noise jitter t start per-pixel; tone-map (ACES or Reinhard) to HDR target.
+3) Blue-noise jitter of the first sample to kill banding.
+4) Output HDR; tone-map (ACES/Hable) later.
 ```
 
-**UI knobs**
-
-* stepBase, maxSteps, kappa, exposure.
-* Blackbody on/off; temp scale.
-
-**Quick checks**
-
-* Turn density to zero: you see nothing. Increase: smooth brightening.
-* Increase kappa: stronger self-shadowing.
+**UI knobs:** stepBase, maxSteps, kappa, exposure, blackbody on/off.
 
 ---
 
-## M3 – Empty-space skipping + adaptive steps (big perf win)
+## M3 — Empty-Space Skipping + Adaptive Steps (perf)
 
-**Goal:** go faster for higher quality.
-**What you’ll see:** same image, more FPS or more steps without hurting FPS.
+**Goal:** get speed for quality.
+**Result:** same look, more FPS / more steps for the same cost.
 
-### Paste to Claude (M3)
+**Paste to Claude / GPT-5**
 
 ```
-Skipping:
-- In compute, fill occupancy bitmask per 64^3 brick (set if any rho > threshold).
-- In fragment, advance t to next non-empty brick: compute brick index from P; if empty, t = nextBrickBoundary(t, dir).
+Empty-space skipping:
+- Use brickOccupancy SSBO; compute current brick from P.
+- If empty, advance t to next brick boundary along dir.
 
 Adaptive step:
-- ds = mix(stepMin, stepMax, smoothstep(0,thresh, 1 - normalizedGradient(rho,T)))
-- Or: smaller ds when |∇rho| large (sample 6 neighbors).
+- Smaller ds when |∇rho| is large (sample 6 neighbors).
+- Larger ds in empty/flat regions.
 
-Subgroup early-exit:
-- Use subgroup ballot to break loop when all lanes reached exit or Tr<epsilon.
+Wave-friendly control:
+- Fixed maxSteps upper bound; subgroup ballots to early-exit when all lanes finished.
 ```
 
-**UI knobs**
-
-* Occupancy threshold.
-* stepMin/stepMax.
-
-**Quick checks**
-
-* On a sparse scene, step count distribution drops sharply.
-* Visual equivalence with/without skipping at same quality.
+**UI knobs:** stepMin/stepMax, occupancy threshold.
 
 ---
 
-## M4 – Accretion-disk physics paint (it looks like a black-hole disk)
+## M4 — Accretion-Disk Field Generator + Relativistic Cues
 
-**Goal:** shape ρ and T into a **thin Keplerian disk** with believable colors and relativistic cues (artistically plausible, not GR-exact).
-**What you’ll see:** a tilted, glowing disc with a bright inner rim, bluish hot parts, reddish outer, asymmetry from Doppler beaming.
+**Goal:** parametric **thin disk** (tilt, inner/outer radius, thickness, emissivity and temperature falloff) with **Doppler/gravity** appearance.
+**Result:** a tilted, bright inner rim, approaching/receding asymmetry—very “BH accretion” feel.
 
-### Paste to Claude (M4)
+**Paste to Claude / GPT-5**
 
 ```
-Disk generator compute "build_disk_fields.comp":
-- Parameters (push): BH_mass (in arbitrary units), r_in (ISCO-ish), r_out, heightScale, tilt (Euler), emissivity_q, temp0, temp_pow, beta_scale.
-- For each voxel center P:
-  1) Transform P by tilt rotation to disk frame (x,y in plane, z vertical).
-  2) Radial r = length(x,y). If r<r_in or r>r_out → rho=0.
-  3) Vertical profile: rho = rho0 * exp(-(z^2)/(2*H(r)^2)), with H(r)=heightScale*r.
-  4) Emissivity: rho *= (r/r_in)^(-emissivity_q).
-  5) Temperature: T = temp0 * (r/r_in)^(temp_pow)  // e.g., -3/4 for thin disk.
-  6) Velocity (Keplerian): phi = atan2(y,x); v_phi = beta_scale * sqrt(r_in/r); // beta in [0,~0.5]
-     Store direction in a 3D texture velTex or compute on the fly.
+Compute "build_disk_fields":
+Inputs (push/uniform): tilt angles, r_in, r_out, heightScale, emissivity_q, temp0, temp_pow, beta_scale.
+For each voxel center P:
+  - Rotate to disk frame; r = length(x,y); z = vertical.
+  - If r<r_in or r>r_out -> rho=0 else:
+      rho = rho0 * exp(-z²/(2*H(r)²)) * (r/r_in)^(-emissivity_q) where H(r)=heightScale*r
+      T   = temp0 * (r/r_in)^(temp_pow)
+  - Optionally store Keplerian velocity dir for Doppler cue.
 
-Relativistic cues in fragment:
-- Ray dir vs disk velocity: cosAlpha = dot(normalize(vel), normalize(dir_local));
-- beta = length(vel); gamma = 1/sqrt(1-beta^2);
-- Doppler factor D = 1 / (gamma * (1 - beta * cosAlpha));
-- Gravitational redshift approx: g_grav = sqrt(1 - rs/max(r, rs*1.05))  // rs ~ 2GM/c^2, scaled
-- Intensity boost: j *= pow(D,3) * g_grav;  // spectral shift optional: sample LUT at T' = T * D * g_grav.
-
-Note: Keep it "look good" over exact; parameters exposed to UI.
+In fragment during march:
+  - Compute Doppler factor D = 1 / (gamma * (1 - beta * cosAlpha)), beta from velocity scale; cosAlpha from dir·vel.
+  - Simple gravitational redshift: g ≈ sqrt(1 - rs/max(r, rs*1.05)).
+  - Modulate emission: j *= pow(D,3) * g; shift temperature by D*g if using spectral LUT.
 ```
 
-**UI knobs (ImGui “Disk” panel)**
-
-* Tilt (pitch/yaw), inner/outer radius, thickness scale.
-* Emissivity falloff q, temperature exponent, temp0.
-* Velocity scale (beta\_scale).
-* Enable Doppler, enable grav redshift.
-
-**Quick checks**
-
-* Tilt changes ellipse shape.
-* Increasing beta\_scale brightens approaching side, dims receding side.
-* Moving r\_in outward creates a darker hole.
+**UI knobs:** tilt, r\_in/r\_out, thickness, emissivity q, temp exponent, velocity scale, toggles for Doppler/redshift.
 
 ---
 
-## M5 – Color, post, and polish (cinematic)
+## M5 — Color Science + Post (filmic)
 
-**Goal:** color science + post make it “wow”.
-**What you’ll see:** richer hues, bloom around hot rim, clean highlights without banding.
+**Goal:** filmic color and bloom.
+**Result:** crisp rim, soft glow, no banding.
 
-### Paste to Claude (M5)
+**Paste to Claude / GPT-5**
 
 ```
-Color:
-- Implement blackbody LUT (1D texture from 1000K..20000K, D65, sRGB).
-- Optional: add 6–12 emission lines (Hα, OIII, He, Ne/Ar). Mix with blackbody via weights(T).
-
-Post:
-- Render to RGBA16F.
-- Tone-map: ACES (Narkowicz) or Hable; exposure from UI.
-- Bloom: 4-pass Kawase with small radius; add to scene.
-- Subtle film grain (blue-noise) at very low amplitude.
-
-Performance:
-- Use FP16 sampling for 3D textures where possible; keep accumulators FP32.
-- Keep brick skipping enabled; profile step count and occupancy.
+- Switch color target to RGBA16F.
+- Blackbody LUT (1000K..20000K) + optional 6–12 line spectrum mix (Hα, OIII, He/Ne).
+- ACES or Hable tone map; exposure from UI.
+- 4-pass Kawase bloom; small film grain (blue-noise).
+- Keep accumulators in FP32; sample volumes in FP16 where safe.
 ```
 
-**UI knobs**
-
-* Exposure, bloom strength, bloom threshold.
-* Color mode (blackbody / blackbody+lines), color temperature scale.
-
-**Quick checks**
-
-* No banding (thanks to jitter + HDR + bloom).
-* Bloom only around bright rim, not washing midtones.
+**UI knobs:** exposure, bloom strength/threshold, color mode.
 
 ---
 
-## M6 – Optional: single-scatter shadowing from a central corona
+## M6 — RTX: Ray **Queries** for Soft Shadows & Occlusion (hybrid)
 
-**Goal:** an easy “wow” layer with controllable cost.
-**What you’ll see:** the disk self-occludes from a light above the black hole, adding depth.
+**Why this first:** ray queries slot neatly into your fragment march, with minimal plumbing; great “RTX payoff” without rewriting everything.
 
-### Paste to Claude (M6)
+**Goal:** cast **shadow rays** from sample points toward a **central corona light** and/or other geometry; occlude emission realistically.
+**Result:** dramatic depth and self-occlusion with controllable cost.
+
+**Paste to Claude / GPT-5**
 
 ```
-Central light at position L:
-- During main march, for each P sample:
-  - Cast short secondary ray to L with 8–16 coarse steps:
-    TL = exp(-∫ kappa * rho ds_L)  // reuse rhoTex, larger ds.
-  - Modulate emission: j *= mix(1.0, TL, scatterWeight).
-UI: light height, scatterWeight, shadowSteps.
+Enable VK_KHR_acceleration_structure + VK_KHR_ray_query.
+Build BLAS/TLAS:
+- Simple meshes: black-hole horizon sphere, optional proxy for thin disk (ring/plane).
+- Defer complex scene; just a few primitives for now.
+
+In fragment volume march:
+- For each step P, optionally cast 1 ray query toward light L:
+   if (rayQueryAnyHit(TLAS, rayOrigin=P, rayDir=normalize(L-P), tMin=eps, tMax=dist(P,L))) {
+       // hard shadow on geometry
+       shadow = 0;
+   } else {
+       shadow = 1;
+   }
+- Mix into emission: j *= mix(1.0, shadow, scatterWeight)
+
+Notes:
+- Keep 0–2 rays per sample; consider casting 1 ray every N steps to amortize.
+- Jitter ray origin along blue-noise to reduce structured noise.
+- Profile: guard with a quality toggle.
 ```
 
-**Quick checks**
-
-* Lift lamp height → softer shadowing; lower → stronger occlusion.
-* scatterWeight = 0 restores M5 look.
+**UI knobs:** shadow on/off, light height, scatter weight, rays per N steps.
 
 ---
 
-# Global advice (UI, behavior, colors, lighting)
+## M7 — RTX: Dedicated **Ray Tracing Pipeline** (procedural shapes & lensing)
 
-**UI structure (3 tabs)**
+**Why:** when you want **analytic** black-hole & disk geometry, custom intersectors, or heavier lighting. Do this after you’re happy with M6.
 
-* **Camera:** orbit speed, pan speed, zoom, reset view.
-* **Disk:** tilt (two sliders), r\_in/r\_out, thickness, temp/exponent, emissivity q, velocity scale. Preset dropdowns (e.g., “Thin blue disk”, “Hot inner ring”).
-* **Render:** stepBase, maxSteps, kappa, occupancy threshold, spectral mode, exposure, bloom, debug toggles (show slice, show bricks, show step heatmap).
+**Goal:** add a full ray-tracing pipeline to render analytic geometry and lens background; compose with the volume.
+**Result:** physically neat intersections, optional lensing effects.
 
-**Particle behavior → volume**
+**Paste to Claude / GPT-5**
 
-* Keep particles for “source of truth” and interactivity (emitters). Splat→blur→advect volume each frame. You can also directly build parametric disk fields (M4) without particles for speed, then sprinkle particles for sparkles.
+```
+Enable VK_KHR_ray_tracing_pipeline + VK_KHR_deferred_host_operations.
+Create RT pipeline:
+- rgen: per-pixel primary rays; query volume AABB for depth compositing with raster volume.
+- rmiss: sample environment.
+- rchit/rint: procedural intersection shaders for:
+   - Event horizon sphere (analytic).
+   - Thin disk plane with inner radius (ring); return hit distance and normal.
 
-**Color**
+Composition:
+- Option A: Ray trace to produce a G-buffer (depth/normal/color) for BH/disk; composite under/over the volume pass by depth.
+- Option B: Use rgen to warp background based on simple GR deflection (Schwarzschild approx) near BH; then composite with volume.
 
-* Start with blackbody LUT; it’s physically plausible and cheap. Then mix in a few emission lines to taste. Keep ACES tone mapping—instant cinematic look.
+Perf:
+- Keep geometry minimal; denoise if you add multi-sampling.
+- Share TLAS with M6; reuse transforms.
+```
 
-**Lighting**
-
-* Disk is **emissive**; scattering is optional. If you add a central corona or ring light, keep shadow steps coarse and amortized.
-
-**Performance hygiene**
-
-* 256³ first; go 384³ only with brick skipping.
-* Cap `maxSteps`, then adapt.
-* Group-friendly loops; subgroup early exit.
-* FP16 3D textures, FP32 accumulation.
-
-**Debugging**
-
-* RenderDoc: verify viewport/scissor per pipeline; inspect step counts, brick skipping.
-* Validation: GPU-assisted + best-practices on in debug builds.
-* Print pipeline layout pointers on create/bind (catches wrong layouts fast).
+**UI knobs:** enable RT pipeline, lensing strength, environment brightness.
 
 ---
 
-## “Drop-in” Claude prompt to start the whole plan
+## M8 — Temporal & Perf polish
 
-Use this when you want Claude to own the scaffolding and keep diffs minimal:
+**Goal:** stabilize and squeeze perf.
+**Result:** cleaner images at lower step counts.
+
+**Paste to Claude / GPT-5**
 
 ```
-You are modifying a Vulkan 1.4 project (PlasmaVK). Constraints:
-- Keep descriptor set 0 as is: binding 0 = positions SSBO (vec4), binding 1 = velocities SSBO (vec4).
-- Add new descriptors only as needed (sampled 3D textures rhoTex/tempTex, occupancy SSBO).
-- Use dynamic rendering; all graphics pipelines must enable dynamic viewport+scissor. After binding any graphics pipeline, call vkCmdSetViewport/Scissor.
-- After compute that writes volume or particles, insert vkCmdPipelineBarrier2 with srcStage=COMPUTE, srcAccess=SHADER_WRITE, dstStage=VERTEX|MESH|FRAGMENT, dstAccess=SHADER_READ.
-
-Deliverables in this order (each as a small PR):
-M0) Camera controls + billboard-in-VS + dynamic state fix + barrier fix.
-M1) 3D rho/temp textures (256^3), splat_particles.comp, 3-pass separable blur, occupancy mask build, descriptors and barriers.
-M2) Replace fragment raymarch with emission+absorption integrator (trapezoid, jitter, early exit), blackbody LUT.
-M3) Brick skipping and adaptive step; subgroup early-exit.
-M4) Disk generator compute: thin Keplerian disk fields (rho/T) with tilt, r_in/r_out, thickness, emissivity falloff, temperature exponent; Doppler/gravity cues in fragment via D^3 and g_grav factors.
-M5) HDR (RGBA16F), ACES tone map, 4-pass Kawase bloom, optional film grain. UI for all key params (ImGui).
-
-For each milestone:
-- Update CMake/shader packaging.
-- Provide exact descriptor changes and push constant structs.
-- Keep changes minimal; no refactors beyond what’s necessary.
-- Include a simple debug overlay: FPS, avg steps per pixel, occupied brick %, exposure.
-
-Return diffs and short rationale. 
+- Temporal reprojection of volume color with neighborhood clamp.
+- Step heatmap debug overlay (avg steps per pixel).
+- Brick residency histogram; auto-tune occupancy threshold.
+- FP16 path where safe; subgroup ops to compact active lanes.
+- Optional NRD/ATrous denoiser if you add multi-ray lighting.
 ```
 
 ---
 
-Ben, this will get you from *“ugh accretion disks are hard”* to *“whoa, my disk has tilt, Doppler asymmetry, a hot rim, bloom, and it runs smooth”*—with satisfying visuals after **each** milestone. If you want, I can turn M0–M2 into concrete code blocks against your repo next.
+## UX / Visual Tips (keep this vibe throughout)
+
+* **Tabs:** Camera | Disk | Render | RTX. Small tooltips on each slider.
+* **Presets:** “Blue Thin Disk”, “Hot Inner Rim”, “Tilted Orange Disk”.
+* **Reset** buttons for camera and disk.
+* **Debug toggles:** show slice, show bricks, show step heatmap, show TLAS bounds.
+* **Color:** start blackbody only; add line spectrum as a tasteful spice.
+* **Lighting:** volume is emissive; RTX shadows are seasoning—keep rays per sample low.
+
+---
+
+## Definition of Done (per stage)
+
+* **M1:** ρ/T grid updates each frame; slice viewer works.
+* **M2:** front-to-back march, jittered start, HDR out; no banding.
+* **M3:** brick skipping drops average step count; image unchanged.
+* **M4:** disk parameters visibly change shape/color; Doppler side brighter.
+* **M5:** ACES + bloom; no clipping, clean highlights.
+* **M6:** toggling RTX shadows clearly adds occlusion; perf remains controllable.
+* **M7:** RT pipeline composes analytic BH/disk with volume correctly by depth.
+
+---
+
+## One-shot “hand to Claude/GPT-5” bootstrap prompt
+
+Use this when you want the assistant to start implementing from your current state:
+
+```
+You are extending a Vulkan 1.4 renderer with particles + a volume pass. Do not assume project file names—describe minimal, self-contained changes I can graft in. Keep descriptor set 0 for particle SSBOs; add new bindings only when required. Every step must include: (a) new resources, (b) shader changes, (c) host-side API calls, (d) barriers, (e) UI parameters, and (f) quick tests. Avoid refactors; small diffs only.
+
+Implement milestones in order:
+M1) 3D rho/temp textures (R16F, 256³), compute splat (tile+atomic reduce), 3-pass blur, brick occupancy SSBO, compute→fragment barrier.
+M2) Fragment raymarch: emission+absorption (trapezoid, jitter, early exit), blackbody LUT, HDR out.
+M3) Empty-space skipping via bricks + adaptive step, subgroup early-exit.
+M4) Disk field generator compute (tilt, r_in/out, thickness, emissivity falloff, T exponent); in fragment, Doppler D^3 and simple gravitational redshift multipliers.
+M5) ACES tone map, 4-pass Kawase bloom, exposure control. 
+M6) Enable VK_KHR_acceleration_structure & VK_KHR_ray_query; build tiny TLAS (horizon sphere, optional ring). In fragment march, cast 0–2 shadow rays per N steps toward a corona light; modulate emission by shadow factor.
+M7) Enable VK_KHR_ray_tracing_pipeline; add rgen/rmiss/rchit+rint for analytic sphere + ring. Render RT G-buffer and composite with volume by depth. Optional background lensing.
+
+At each step, list exact descriptor additions, push-constant structs, pipeline state changes, and any required feature/extension enables. Provide code snippets for shaders and Vulkan calls (succinct), then a short validation checklist.
+```
+
