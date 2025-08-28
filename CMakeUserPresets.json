@@ -1,0 +1,56 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "windows-msvc-intersect",
+      "displayName": "Windows MSVC (Volume: INTERSECT)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "VOLUME_DEBUG_MODE": "INTERSECT" }
+    },
+    {
+      "name": "windows-msvc-slice",
+      "displayName": "Windows MSVC (Volume: SLICE)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "VOLUME_DEBUG_MODE": "SLICE" }
+    },
+    {
+      "name": "windows-msvc-uv",
+      "displayName": "Windows MSVC (Volume: UV)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "VOLUME_DEBUG_MODE": "UV" }
+    },
+    {
+      "name": "windows-msvc-proc",
+      "displayName": "Windows MSVC (Volume: PROC)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "VOLUME_DEBUG_MODE": "PROC" }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-debug-intersect",
+      "displayName": "Windows Debug (INTERSECT)",
+      "configurePreset": "windows-msvc-intersect",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-debug-slice",
+      "displayName": "Windows Debug (SLICE)",
+      "configurePreset": "windows-msvc-slice",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-debug-uv",
+      "displayName": "Windows Debug (UV)",
+      "configurePreset": "windows-msvc-uv",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-debug-proc",
+      "displayName": "Windows Debug (PROC)",
+      "configurePreset": "windows-msvc-proc",
+      "configuration": "Debug"
+    }
+  ]
+}
+

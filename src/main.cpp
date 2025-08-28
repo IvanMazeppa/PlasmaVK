@@ -44,6 +44,34 @@
 #include <string>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
+
+// Minimal half->float converter for R16F readback
+static float half_to_float(uint16_t h){
+    uint32_t s = (h >> 15) & 0x00000001u;
+    uint32_t e = (h >> 10) & 0x0000001fu;
+    uint32_t f = (h & 0x03ffu);
+    uint32_t out;
+    if (e == 0) {
+        if (f == 0) {
+            out = s << 31; // zero
+        } else {
+            // subnormal
+            while ((f & 0x0400u) == 0) { f <<= 1; e--; }
+            f &= 0x03ffu; e++;
+            e = e + (127 - 15);
+            out = (s << 31) | (e << 23) | (f << 13);
+        }
+    } else if (e == 31) {
+        // Inf/NaN
+        out = (s << 31) | (0xffu << 23) | (f ? 0x1u : 0x0u);
+    } else {
+        e = e + (127 - 15);
+        out = (s << 31) | (e << 23) | (f << 13);
+    }
+    float r; std::memcpy(&r, &out, sizeof(r));
+    return r;
+}
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -294,6 +322,8 @@ int main(){
     if(using14) selector.set_minimum_version(1,4); else selector.set_minimum_version(1,3);
     // Request mesh shader extension for Milestone 2
     selector.add_required_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    // Robustness2 is present per vulkaninfo on your driver; require it for strong OOB checks
+    selector.add_required_extension(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     auto phys_ret = selector.select();
     if(!phys_ret){ std::fprintf(stderr,"PhysicalDevice: %s\n", phys_ret.error().message().c_str()); return 1; }
     vkb::PhysicalDevice phys = phys_ret.value();
@@ -307,6 +337,12 @@ int main(){
     descIndexing.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
     descIndexing.runtimeDescriptorArray = VK_TRUE;
     
+    // F) Robustness2 to catch OOB reads/writes (helps triage device loss)
+    VkPhysicalDeviceRobustness2FeaturesEXT robust2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
+    robust2.robustBufferAccess2 = VK_TRUE;     // strong bounds checks on buffers
+    robust2.robustImageAccess2  = VK_TRUE;     // strong bounds checks on images
+    robust2.nullDescriptor      = VK_FALSE;
+
     // Milestone 2: Enable mesh shaders for GPU quad generation
     VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
     meshFeatures.meshShader = VK_TRUE;
@@ -315,7 +351,9 @@ int main(){
     VkPhysicalDeviceTimelineSemaphoreFeatures timeline{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
     timeline.timelineSemaphore = VK_TRUE;
     timeline.pNext = &descIndexing;
-    descIndexing.pNext = &meshFeatures;
+    // Chain: timeline -> descIndexing -> robust2 -> meshFeatures
+    descIndexing.pNext = &robust2;
+    robust2.pNext = &meshFeatures;
     
     VkPhysicalDeviceSynchronization2Features sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES };
     sync2.synchronization2 = VK_TRUE;
@@ -472,7 +510,7 @@ int main(){
     rhoImageCI.arrayLayers = 1;
     rhoImageCI.samples = VK_SAMPLE_COUNT_1_BIT;
     rhoImageCI.tiling = VK_IMAGE_TILING_OPTIMAL;
-    rhoImageCI.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    rhoImageCI.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     rhoImageCI.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     
     VmaAllocationCreateInfo volumeAllocCI{};
@@ -514,6 +552,11 @@ int main(){
     // Create brick occupancy SSBO
     const VkDeviceSize BRICK_OCCUPANCY_BYTES = BRICK_OCCUPANCY_UINTS * sizeof(uint32_t);
     Buffer brickOccupancySSBO = make_ssbo(allocator, BRICK_OCCUPANCY_BYTES);
+
+    // Readback buffer for a single mid Z slice of rho (R16F)
+    const uint32_t SLICE_W = VOL_RES, SLICE_H = VOL_RES;
+    const VkDeviceSize RHO_SLICE_BYTES = SLICE_W * (VkDeviceSize)SLICE_H * sizeof(uint16_t);
+    Buffer rhoSliceReadback = make_ssbo(allocator, RHO_SLICE_BYTES);
     
     // Initialize brick occupancy to zero
     {
@@ -796,19 +839,24 @@ int main(){
     // Create both vertex and mesh shader pipelines for comparison
     bool useMeshShaders = false; // Toggle for testing (will make dynamic later)
     
-    // Check if mesh shaders are available
+    // Check if mesh shaders and robustness2 are available (log)
     uint32_t devExtCount = 0;
     vkEnumerateDeviceExtensionProperties(phys.physical_device, nullptr, &devExtCount, nullptr);
     std::vector<VkExtensionProperties> availableExts(devExtCount);
     vkEnumerateDeviceExtensionProperties(phys.physical_device, nullptr, &devExtCount, availableExts.data());
     bool meshShadersAvailable = false;
+    bool robustness2Available = false;
     for(const auto& ext : availableExts) {
         if(strcmp(ext.extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) == 0) {
             meshShadersAvailable = true;
-            break;
+        }
+        if(strcmp(ext.extensionName, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME) == 0) {
+            robustness2Available = true;
         }
     }
-    
+    std::cout << "[Extensions] VK_EXT_mesh_shader=" << (meshShadersAvailable?"yes":"no")
+              << ", VK_EXT_robustness2=" << (robustness2Available?"yes":"no") << "\n";
+
     if(meshShadersAvailable) {
         std::cout << "[Milestone 2] Mesh shaders available! Building mesh shader pipeline...\n";
         useMeshShaders = true; // Re-enable mesh shaders
@@ -1304,6 +1352,24 @@ int main(){
         VK_CHECK(vkWaitForFences(device,1,&inFlight,VK_TRUE,UINT64_MAX));
         VK_CHECK(vkResetFences(device,1,&inFlight));
 
+        // Debug: read back mid-slice of rho copied last frame and print a simple sum
+        {
+            // Ensure visibility of GPU writes to host
+            vmaInvalidateAllocation(allocator, rhoSliceReadback.alloc, 0, VK_WHOLE_SIZE);
+            const uint16_t* data = reinterpret_cast<const uint16_t*>(rhoSliceReadback.info.pMappedData);
+            const size_t N = size_t(SLICE_W) * size_t(SLICE_H);
+            double sum = 0.0; float vmax = 0.0f;
+            for (size_t i = 0; i < N; ++i) {
+                float v = half_to_float(data[i]);
+                sum += (double)v;
+                if (v > vmax) vmax = v;
+            }
+            static int dbgFrame = 0; dbgFrame++;
+            if ((dbgFrame % 60) == 0) {
+                std::printf("[VolDebug] rho mid-slice sum=%.3e, max=%.4f\n", sum, vmax);
+            }
+        }
+
         uint32_t idx=0;
         VkResult ar = vkAcquireNextImageKHR(device, vksc.swapchain, UINT64_MAX, acquireSem, VK_NULL_HANDLE, &idx);
         if(ar==VK_ERROR_OUT_OF_DATE_KHR){ gFramebufferResized = true; continue; }
@@ -1346,8 +1412,8 @@ int main(){
         vkCmdPipelineBarrier2(cmd,&depC);
 
         // ---- Milestone 1: Volume Compute Dispatches ----
-        
-        // Transition volume images from UNDEFINED to GENERAL and clear them
+
+        // Transition volume images for compute writes
         static bool firstVolumeUse = true;
         if (firstVolumeUse) {
             VkImageMemoryBarrier2 initBarrier{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
@@ -1376,6 +1442,24 @@ int main(){
             vkCmdClearColorImage(cmd, tempImage, VK_IMAGE_LAYOUT_GENERAL, &clearValue, 1, &range);
             
             firstVolumeUse = false;
+        } else {
+            // Per-frame: transition sampled images back to GENERAL for compute writes
+            VkImageMemoryBarrier2 toGeneral[2]{};
+            for (int i = 0; i < 2; ++i) {
+                toGeneral[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                toGeneral[i].srcStageMask  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                toGeneral[i].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                toGeneral[i].dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                toGeneral[i].dstAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+                toGeneral[i].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                toGeneral[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                toGeneral[i].image = (i == 0) ? rhoImage : tempImage;
+                toGeneral[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            }
+            VkDependencyInfo depVolToGeneral{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            depVolToGeneral.imageMemoryBarrierCount = 2;
+            depVolToGeneral.pImageMemoryBarriers = toGeneral;
+            vkCmdPipelineBarrier2(cmd, &depVolToGeneral);
         }
         
         // Calculate worldToTex matrix (transform sphere AABB [-shapeRadius,+shapeRadius]³ to [0,1]³)
@@ -1459,7 +1543,51 @@ int main(){
         vkCmdPushConstants(cmd, occupancyLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(occupancyPc), &occupancyPc);
         // Dispatch one workgroup per brick: 4x4x4 workgroups for 4³ bricks
         vkCmdDispatch(cmd, BRICKS_PER_AXIS, BRICKS_PER_AXIS, BRICKS_PER_AXIS);
+
+        // Barrier: brick occupancy SSBO (compute write) → fragment read
+        {
+            VkBufferMemoryBarrier2 ssboBarrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            ssboBarrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            ssboBarrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            ssboBarrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            ssboBarrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
+            ssboBarrier.buffer = brickOccupancySSBO.buf;
+            ssboBarrier.offset = 0;
+            ssboBarrier.size = VK_WHOLE_SIZE;
+            VkDependencyInfo depSSBO{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            depSSBO.bufferMemoryBarrierCount = 1;
+            depSSBO.pBufferMemoryBarriers = &ssboBarrier;
+            vkCmdPipelineBarrier2(cmd, &depSSBO);
+        }
         
+        // One-off debug: copy mid-Z slice of rho to a host-visible buffer (for CPU sum)
+        {
+            VkImageMemoryBarrier2 imgToXfer{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+            imgToXfer.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            imgToXfer.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            imgToXfer.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            imgToXfer.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            imgToXfer.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            imgToXfer.newLayout = VK_IMAGE_LAYOUT_GENERAL; // no change, just a dependency
+            imgToXfer.image = rhoImage;
+            imgToXfer.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep.imageMemoryBarrierCount = 1; dep.pImageMemoryBarriers = &imgToXfer;
+            vkCmdPipelineBarrier2(cmd, &dep);
+
+            VkBufferImageCopy reg{};
+            reg.bufferOffset = 0;
+            reg.bufferRowLength = 0;      // tightly packed
+            reg.bufferImageHeight = 0;    // tightly packed
+            reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            reg.imageSubresource.mipLevel = 0;
+            reg.imageSubresource.baseArrayLayer = 0;
+            reg.imageSubresource.layerCount = 1;
+            reg.imageOffset = { 0, 0, int32_t(VOL_RES/2) };
+            reg.imageExtent = { SLICE_W, SLICE_H, 1 };
+            vkCmdCopyImageToBuffer(cmd, rhoImage, VK_IMAGE_LAYOUT_GENERAL, rhoSliceReadback.buf, 1, &reg);
+        }
+
         // M2: Barrier compute → fragment with layout transitions
         VkImageMemoryBarrier2 imgs[2]{};
         for(int i = 0; i < 2; i++) {
@@ -1819,6 +1947,7 @@ int main(){
     
     destroy_buffer(allocator, posSSBO);
     destroy_buffer(allocator, velSSBO);
+    destroy_buffer(allocator, rhoSliceReadback);
     vmaDestroyAllocator(allocator);
 
     // (destroy pipelines/layouts/shaders/descriptors/semaphores/cmdpool/swapchain/instance as in your previous file)

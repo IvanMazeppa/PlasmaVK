@@ -94,6 +94,22 @@ set(SHADER_BIN_DIR ${CMAKE_CURRENT_BINARY_DIR}/_shaders)
 set(SHADER_RUNTIME_DIR $<TARGET_FILE_DIR:plasma_vk>/shaders)
 file(MAKE_DIRECTORY ${SHADER_BIN_DIR})
 
+# Volume shader debug mode (for triage): INTERSECT, SLICE, UV, PROC
+set(VOLUME_DEBUG_MODE "INTERSECT" CACHE STRING "Volume raymarch.frag debug mode: INTERSECT|SLICE|UV|PROC")
+set(VOLUME_SHADER_DEFINES)
+if(VOLUME_DEBUG_MODE STREQUAL "INTERSECT")
+    set(VOLUME_SHADER_DEFINES -DDEBUG_MODE_INTERSECT=1)
+elseif(VOLUME_DEBUG_MODE STREQUAL "SLICE")
+    set(VOLUME_SHADER_DEFINES -DDEBUG_MODE_SLICE=1)
+elseif(VOLUME_DEBUG_MODE STREQUAL "UV")
+    set(VOLUME_SHADER_DEFINES -DDEBUG_MODE_UV=1)
+elseif(VOLUME_DEBUG_MODE STREQUAL "PROC")
+    set(VOLUME_SHADER_DEFINES -DDEBUG_MODE_PROC=1)
+else()
+    message(WARNING "Unknown VOLUME_DEBUG_MODE='${VOLUME_DEBUG_MODE}', defaulting to INTERSECT")
+    set(VOLUME_SHADER_DEFINES -DDEBUG_MODE_INTERSECT=1)
+endif()
+
 # Outputs we expect to produce/copy
 set(SHADER_OUTPUTS
         ${SHADER_BIN_DIR}/particles.comp.spv
@@ -182,7 +198,7 @@ if (TARGET Vulkan::glslc OR GLSLC_EXECUTABLE)
             VERBATIM)
 
     add_custom_command(OUTPUT ${SHADER_BIN_DIR}/volume_raymarch.frag.spv
-            COMMAND ${GLSLC_CMD} -fshader-stage=frag
+            COMMAND ${GLSLC_CMD} -fshader-stage=frag ${VOLUME_SHADER_DEFINES}
             ${SHADER_SRC_DIR}/volume_raymarch.frag
             -o ${SHADER_BIN_DIR}/volume_raymarch.frag.spv
             DEPENDS ${SHADER_SRC_DIR}/volume_raymarch.frag
