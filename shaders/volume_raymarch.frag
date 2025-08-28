@@ -2,12 +2,12 @@
 
 layout(location=0) out vec4 outColor;
 
-// set=1 (compute SSBO reused in fragment for brick skipping)
-layout(std430, set=1, binding=2) readonly buffer BrickOccupancy { uint bits[]; };
+// set=0 (compute SSBO reused in fragment for brick skipping)
+layout(std430, set=0, binding=2) readonly buffer BrickOccupancy { uint bits[]; };
 
-// set=2 (sampled 3D textures)  
-layout(set=2, binding=0) uniform sampler3D rhoTex;
-layout(set=2, binding=1) uniform sampler3D tempTex;
+// set=1 (sampled 3D textures)  
+layout(set=1, binding=0) uniform sampler3D rhoTex;
+layout(set=1, binding=1) uniform sampler3D tempTex;
 
 layout(push_constant) uniform PC {
   mat4 invViewProj;         // reconstruct ray from NDC
@@ -77,6 +77,7 @@ void main()
     // intersect volume AABB
     vec2 tt = intersectAABB(ro, rd, pc.volMin, pc.volMax);
     if(tt.y <= max(tt.x, 0.0)){ discard; }
+    
     float t = max(tt.x, 0.0);
     float tEnd = tt.y;
 
@@ -100,7 +101,7 @@ void main()
 
         // brick empty-space skipping
         ivec3 b = ivec3(floor(pT * float(bricksPerAxis)));
-        if(!brickOccupied(b, bricksPerAxis)){
+        if(false && !brickOccupied(b, bricksPerAxis)){  // Temporarily disabled for debugging
             // advance to next brick boundary in texture space
             vec3 dT = normalize(rd) * (pc.stepBase * w2t); // rough tex‑space step dir
             float dtBrick = marchToNextBrick(pT, dT, float(bricksPerAxis));
@@ -141,5 +142,12 @@ void main()
     }
     
     vec3 color = toneMapACES(radiance * adaptedExposure);
-    outColor = vec4(color, 1.0 - Tr); // alpha = 1‑Tr (for compositing)
+    float alpha = 1.0 - Tr;
+    
+    // DEBUG: Force alpha=1.0 to eliminate transmittance issues
+    outColor = vec4(color, 1.0);
+    return;
+    
+    // For premultiplied alpha blending: multiply color by alpha
+    outColor = vec4(color * alpha, alpha);
 }

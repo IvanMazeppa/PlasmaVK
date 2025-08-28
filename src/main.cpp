@@ -929,7 +929,7 @@ int main(){
     // ---- M2: Volume Graphics Pipeline ----
     
     // Enable M2 volume rendering with complete layout cycle management
-    bool enableVolumeRendering = false;  // Temporarily disabled to isolate TDR issue
+    bool enableVolumeRendering = true;  // Re-enabled with GPT-5 optimizations
     VkPipeline volumePipe = VK_NULL_HANDLE;
     VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
     VkShaderModule fullscreenVertSM = VK_NULL_HANDLE, volumeFragSM = VK_NULL_HANDLE;
@@ -942,11 +942,11 @@ int main(){
         smCI.codeSize = volumeFragBytes.size()*sizeof(uint32_t); smCI.pCode = volumeFragBytes.data(); 
         VK_CHECK(vkCreateShaderModule(device,&smCI,nullptr,&volumeFragSM));
     
-    // 3-set volume pipeline layout matching shader indices [set=0 (particles), set=1 (brick SSBO), set=2 (samplers)]
+    // 2-set volume pipeline layout - set=0 (brick SSBO), set=1 (samplers)
     VkPushConstantRange pcVol{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 144 }; // match shader usage exactly
-    VkDescriptorSetLayout volSets[] = { setLayout, volumeSetLayout, set2SampledLayout }; // indices: 0->set0, 1->set1, 2->set2
+    VkDescriptorSetLayout volSets[] = { volumeSetLayout, set2SampledLayout }; // indices: 0=SSBO, 1=samplers
     VkPipelineLayoutCreateInfo volumeLayoutCI{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    volumeLayoutCI.setLayoutCount = 3;
+    volumeLayoutCI.setLayoutCount = 2;
     volumeLayoutCI.pSetLayouts = volSets;
     volumeLayoutCI.pushConstantRangeCount = 1;
     volumeLayoutCI.pPushConstantRanges = &pcVol;
@@ -966,7 +966,7 @@ int main(){
     // M2: Volume blend state (premultiplied alpha as per GPT-5)
     VkPipelineColorBlendAttachmentState volumeBlend{};
     volumeBlend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
-    volumeBlend.blendEnable = VK_TRUE;
+    volumeBlend.blendEnable = VK_TRUE; // Re-enable blending with corrected shader
     // Premultiplied alpha blending: srcColor=ONE, dstColor=ONE_MINUS_SRC_ALPHA
     volumeBlend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     volumeBlend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -977,6 +977,13 @@ int main(){
     VkPipelineColorBlendStateCreateInfo volumeCB{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
     volumeCB.attachmentCount = 1; volumeCB.pAttachments = &volumeBlend;
     
+    // Volume pipeline depth state: DISABLE depth test for overlay rendering
+    VkPipelineDepthStencilStateCreateInfo volumeDS{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    volumeDS.depthTestEnable = VK_FALSE;        // Disable depth test - overlay should always pass
+    volumeDS.depthWriteEnable = VK_FALSE;       // Don't write depth
+    volumeDS.stencilTestEnable = VK_FALSE;      // No stencil test needed
+    volumeDS.depthCompareOp = VK_COMPARE_OP_ALWAYS; // Not used when test disabled
+    
     // Volume pipeline (no vertex input - fullscreen triangle)
     VkGraphicsPipelineCreateInfo volumePipeCI{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     volumePipeCI.stageCount = 2;
@@ -986,6 +993,7 @@ int main(){
     volumePipeCI.pViewportState = &vp;
     volumePipeCI.pRasterizationState = &rs;
     volumePipeCI.pMultisampleState = &ms;
+    volumePipeCI.pDepthStencilState = &volumeDS;  // ADD MISSING DEPTH STATE
     volumePipeCI.pColorBlendState = &volumeCB;
     volumePipeCI.pDynamicState = &ds;
     volumePipeCI.layout = volumeLayout;
@@ -1390,7 +1398,7 @@ int main(){
             float splatRadius;
             uint32_t particleCount;
             float massNorm;
-        } splatPc{ worldToTex, 2000.0f, -0.75f, 1.0f, PARTICLE_COUNT, 1.0f / float(PARTICLE_COUNT) };
+        } splatPc{ worldToTex, 5000.0f, -0.75f, 2.0f, PARTICLE_COUNT, 10.0f / float(PARTICLE_COUNT) };
         
         vkCmdPushConstants(cmd, splatLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(splatPc), &splatPc);
         uint32_t splatGroups = (PARTICLE_COUNT + 128 - 1) / 128;
@@ -1512,62 +1520,6 @@ int main(){
         vkCmdSetScissor(cmd,0,1,&scDyn);
 
 
-        // M2: Render volume effects first (background layer)
-        if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
-            
-            // Bind all 3 sets - set=0 (particles), set=1 (brick SSBO), set=2 (samplers)
-            VkDescriptorSet volSetsBind[] = { dset /*set0*/, volumeDset /*set1*/, set2Sampled /*set2*/ };
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 3, volSetsBind, 0, nullptr);
-            
-            // M2 push constants structure
-            struct VolumePC {
-                glm::mat4 invViewProj;         // reconstruct ray from NDC
-                glm::vec3 camPos; float _pad0;
-                glm::vec3 volMin; float _pad1; // world AABB
-                glm::vec3 volMax; float stepBase;
-                float kappa; float exposure; int maxSteps; int brickRes;
-                float autoExposure; float targetLuminance; float _pad2; float _pad3;
-            } pc;
-            
-            // Compute camera position from yaw/pitch/distance using global variables
-            glm::vec3 camPos;
-            camPos.x = g_camDist * cos(g_camPitch) * sin(g_camYaw);
-            camPos.y = g_camDist * sin(g_camPitch);
-            camPos.z = g_camDist * cos(g_camPitch) * cos(g_camYaw);
-            
-            // Calculate proper view and projection matrices
-            glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-            glm::mat4 proj = glm::perspective(glm::radians(45.0f), float(extent.width)/float(extent.height), 0.1f, 100.0f);
-            glm::mat4 viewProj = proj * view;
-            
-            pc.invViewProj = glm::inverse(viewProj);
-            pc.camPos = camPos;
-            pc._pad0 = 0.0f;
-            
-            // Volume world bounds (centered sphere with radius 4.0)
-            pc.volMin = glm::vec3(-4.0f, -4.0f, -4.0f);
-            pc._pad1 = 0.0f;
-            pc.volMax = glm::vec3(4.0f, 4.0f, 4.0f);
-            
-            // Performance and rendering parameters
-            glm::vec3 volSize = pc.volMax - pc.volMin;
-            pc.stepBase = length(volSize) / 256.0f * 0.75f; // 0.75 * voxel size
-            pc.kappa = 1.0f;      // extinction coefficient
-            pc.exposure = 1.0f;   // exposure multiplier
-            pc.maxSteps = 192;    // max raymarch steps
-            pc.brickRes = 4;      // 4x4x4 bricks
-            
-            // Auto-exposure parameters
-            pc.autoExposure = 0.3f;     // blend factor for auto-exposure
-            pc.targetLuminance = 0.2f;  // target luminance level
-            pc._pad2 = 0.0f;
-            pc._pad3 = 0.0f;
-            
-            vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-            vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
-        } // End M2 volume rendering
-        
          // Use mesh shader pipeline if available
         if(useMeshShaders && meshPipe != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, meshPipe);
@@ -1700,6 +1652,62 @@ int main(){
             vkCmdPushConstants(cmd, gfxLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PCg), &PCg);
 
         }
+        
+        // M2: Render volume effects as overlay (AFTER particles for visibility)
+        if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
+            
+            // Bind both sets - set=0 (SSBO) and set=1 (samplers)  
+            VkDescriptorSet volSetsBind[] = { volumeDset, set2Sampled };
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumeLayout, 0, 2, volSetsBind, 0, nullptr);
+            
+            // M2 push constants structure
+            struct VolumePC {
+                glm::mat4 invViewProj;         // reconstruct ray from NDC
+                glm::vec3 camPos; float _pad0;
+                glm::vec3 volMin; float _pad1; // world AABB
+                glm::vec3 volMax; float stepBase;
+                float kappa; float exposure; int maxSteps; int brickRes;
+                float autoExposure; float targetLuminance; float _pad2; float _pad3;
+            } pc;
+            
+            // Compute camera position from yaw/pitch/distance using global variables
+            glm::vec3 camPos;
+            camPos.x = g_camDist * cos(g_camPitch) * sin(g_camYaw);
+            camPos.y = g_camDist * sin(g_camPitch);
+            camPos.z = g_camDist * cos(g_camPitch) * cos(g_camYaw);
+            
+            // Calculate proper view and projection matrices
+            glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 proj = glm::perspective(glm::radians(45.0f), float(extent.width)/float(extent.height), 0.1f, 100.0f);
+            glm::mat4 viewProj = proj * view;
+            
+            pc.invViewProj = glm::inverse(viewProj);
+            pc.camPos = camPos;
+            pc._pad0 = 0.0f;
+            
+            // Volume world bounds (centered sphere with radius 4.0)
+            pc.volMin = glm::vec3(-4.0f, -4.0f, -4.0f);
+            pc._pad1 = 0.0f;
+            pc.volMax = glm::vec3(4.0f, 4.0f, 4.0f);
+            
+            // Performance and rendering parameters - BOOSTED for visibility
+            glm::vec3 volSize = pc.volMax - pc.volMin;
+            pc.stepBase = length(volSize) / 256.0f * 0.5f; // Smaller steps for more detail
+            pc.kappa = 0.1f;      // REDUCED extinction for more glow
+            pc.exposure = 50.0f;  // EXTREME exposure boost for visibility
+            pc.maxSteps = 128;    // More steps for quality
+            pc.brickRes = 4;      // 4x4x4 bricks
+            
+            // Auto-exposure DISABLED for maximum visibility  
+            pc.autoExposure = 0.0f;     // DISABLED - use manual exposure only
+            pc.targetLuminance = 0.2f;  // ignored when autoExposure = 0
+            pc._pad2 = 0.0f;
+            pc._pad3 = 0.0f;
+            
+            vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+            vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
+        } // End M2 volume rendering as overlay
         
         // ImGui rendering disabled
         // ImGui::Render();

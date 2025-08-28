@@ -48,9 +48,20 @@
       "Bash(./cmake-build-debug-visual-studio/vcpkg_installed/x64-windows/tools/shaderc/glslc.exe:*)",
       "Bash(\"E:\\Program Files\\CLion 2025.2\\bin\\cmake\\win\\x64\\bin\\cmake.exe\" --build cmake-build-debug-visual-studio --target plasma_vk)",
       "Bash(./Debug/plasma_vk.exe)",
-      "Bash(timeout:*)"
+      "Bash(timeout:*)",
+      "mcp__vulkan-docs__search_vulkan_api",
+      "mcp__gpt5-bridge__ask_gpt5",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-default-visual-studio --target plasma_vk)",
+      "Bash(\"/mnt/e/Program Files/CLion 2025.2/bin/cmake/win/x64/bin/cmake.exe\" --build cmake-build-default-visual-studio --target shaders)",
+      "mcp__vulkan-docs__vulkan_quick_reference",
+      "mcp__vulkan-docs__browse_vulkan_hierarchy",
+      "mcp__vulkan-docs__get_vulkan_entity",
+      "mcp__gpt5-bridge__collaborative_discuss"
     ],
     "deny": [],
-    "ask": []
+    "ask": [],
+    "additionalDirectories": [
+      "/mnt/d/Users/dilli/AndroidStudioProjects/shaders"
+    ]
   }
 }

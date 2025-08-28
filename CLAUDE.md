@@ -1,0 +1,2 @@
+- The current date is August 2025. We're using version 1.4.321.1 of the Vulkan SDK
+- add the new roadmap plan, and make a note of the session summary dated 2030, 26/08/2025
