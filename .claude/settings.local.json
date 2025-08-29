@@ -56,7 +56,8 @@
       "mcp__vulkan-docs__vulkan_quick_reference",
       "mcp__vulkan-docs__browse_vulkan_hierarchy",
       "mcp__vulkan-docs__get_vulkan_entity",
-      "mcp__gpt5-bridge__collaborative_discuss"
+      "mcp__gpt5-bridge__collaborative_discuss",
+      "mcp__gpt5-bridge__send_file_to_gpt5"
     ],
     "deny": [],
     "ask": [],

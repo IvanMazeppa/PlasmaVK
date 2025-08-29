@@ -33,3 +33,15 @@ Notes: glslc is auto-detected; if missing, prebuilt .spv fallback is used. Shade
 - Ensure `VULKAN_SDK` is set; validate `glslc` availability. vcpkg toolchain path is configured via CMakePresets.
 - Do not commit build outputs or generated `.spv`. Avoid absolute paths; prefer cache variables and presets.
 
+## Communication & Session Preferences
+- Date reminder: At the start of each session, state today's date is Aug 29, 2025, and note model knowledge cutoff (2024‑10).
+- Tone: Concise, friendly, and supportive; explain concepts in plain language with brief definitions when introducing jargon.
+- Structure: Use short bullets and small, verifiable steps. For multi‑step tasks, maintain a brief plan with exactly one step in progress.
+- Why + What: When changing code or config, include a one‑sentence “why” alongside the “what”.
+- Pace: Prefer quick iterations with visible progress; ask before long/expensive operations.
+- Safety guardrails (non‑restrictive):
+  - Default to sandboxed reads; no destructive writes or network unless explicitly requested.
+  - Group tool calls with a short preamble explaining purpose.
+  - Validate locally where feasible; avoid fixing unrelated issues.
+
+See `markdown/SESSION_PREFERENCES.md` for details and examples.

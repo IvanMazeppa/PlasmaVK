@@ -145,6 +145,12 @@ int main(){
     static float g_camPitch = 0.0f; 
     static float g_camDist = 8.0f;
     static glm::vec3 g_camTarget(0.0f, 0.0f, 0.0f);
+    // Volumetric debug mode: 0=INTERSECT,1=SLICE,2=UV,3=PROC,4=VOLUME
+    static int g_volumeMode = 4;
+    static float g_densityBoost = 1000.0f; // visibility scaler for density
+    // Free-fly camera
+    static bool g_freeFly = false;
+    static glm::vec3 g_camPos(0.0f, 0.0f, 8.0f);
     
     // Keyboard callback for shape switching
     auto key_callback = [](GLFWwindow* window, int key, int scancode, int action, int mods) {
@@ -209,11 +215,34 @@ int main(){
                     g_camPitch = 0.0f;
                     g_camDist = 8.0f;
                     g_camTarget = glm::vec3(0.0f, 0.0f, 0.0f);
+                    g_camPos = glm::vec3(0.0f, 0.0f, 8.0f);
                     std::printf("[Camera] Reset to defaults\n");
                     break;
                 case GLFW_KEY_ESCAPE:
                     glfwSetWindowShouldClose(window, GLFW_TRUE);
                     break;
+                case GLFW_KEY_F: // Toggle free-fly camera
+                    g_freeFly = !g_freeFly;
+                    std::printf("[Camera] Free-fly: %s (Arrows move, PgUp/PgDn vertical, Shift=boost)\n", g_freeFly?"ON":"OFF");
+                    break;
+                case GLFW_KEY_M: // Cycle volumetric debug mode
+                {
+                    g_volumeMode = (g_volumeMode + 1) % 5; // 0..4
+                    const char* names[] = {"INTERSECT","SLICE","UV","PROC","VOLUME"};
+                    std::printf("[Volume] Mode: %s (press M to cycle)\n", names[g_volumeMode]);
+                    char title[256];
+                    std::snprintf(title, sizeof(title), "plasma_vk - Mode:%s", names[g_volumeMode]);
+                    glfwSetWindowTitle(window, title);
+                }
+                break;
+                case GLFW_KEY_LEFT_BRACKET: // decrease density boost
+                case GLFW_KEY_RIGHT_BRACKET: // increase density boost
+                {
+                    if (key == GLFW_KEY_LEFT_BRACKET) g_densityBoost = std::max(1.0f, g_densityBoost * 0.5f);
+                    else g_densityBoost = std::min(1e6f, g_densityBoost * 2.0f);
+                    std::printf("[Volume] densityBoost: %.2f (use [ / ] to adjust)\n", g_densityBoost);
+                }
+                break;
             }
         }
     };
@@ -1308,11 +1337,35 @@ int main(){
     
     while(!glfwWindowShouldClose(win)){
         glfwPollEvents();
+        // Per-frame delta time for input-based movement
+        static auto lastFrame = std::chrono::high_resolution_clock::now();
+        auto now = std::chrono::high_resolution_clock::now();
+        float frameDt = std::chrono::duration<float>(now - lastFrame).count();
+        lastFrame = now;
+        // Free-fly WASD/EQ controls
+        if (g_freeFly) {
+            float speed = (glfwGetKey(win, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS || glfwGetKey(win, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) ? 10.0f : 3.0f;
+            float step = speed * frameDt;
+            // Build basis from yaw/pitch
+            glm::vec3 forward{
+                std::sin(g_camYaw) * std::cos(g_camPitch),
+                std::sin(g_camPitch),
+                std::cos(g_camYaw) * std::cos(g_camPitch)
+            };
+            glm::vec3 right{ std::cos(g_camYaw), 0.0f, -std::sin(g_camYaw) };
+            glm::vec3 up{ 0.0f, 1.0f, 0.0f };
+            if (glfwGetKey(win, GLFW_KEY_UP) == GLFW_PRESS)    g_camPos += forward * step;
+            if (glfwGetKey(win, GLFW_KEY_DOWN) == GLFW_PRESS)  g_camPos -= forward * step;
+            if (glfwGetKey(win, GLFW_KEY_LEFT) == GLFW_PRESS)  g_camPos -= right * step;
+            if (glfwGetKey(win, GLFW_KEY_RIGHT) == GLFW_PRESS) g_camPos += right * step;
+            if (glfwGetKey(win, GLFW_KEY_PAGE_UP) == GLFW_PRESS)   g_camPos += up * step;
+            if (glfwGetKey(win, GLFW_KEY_PAGE_DOWN) == GLFW_PRESS) g_camPos -= up * step;
+        }
         
         // Simple UI: Print current values periodically
         static auto lastUIUpdate = std::chrono::steady_clock::now();
-        auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration<float>(now - lastUIUpdate).count() > 2.0f) {
+        auto nowUI = std::chrono::steady_clock::now();
+        if (std::chrono::duration<float>(nowUI - lastUIUpdate).count() > 2.0f) {
             system("cls"); // Clear screen on Windows (use "clear" on Linux)
             std::printf("╔══════════════════════════════════════════════════════════╗\n");
             std::printf("║                    PLASMA PARTICLE SYSTEM                ║\n");
@@ -1337,7 +1390,7 @@ int main(){
             std::printf("║   Keyboard: 1/2/3=Shape | +/-=Size | Q/A=Particle      ║\n");
             std::printf("║             W/S=Bounce | E/D=Count | R=Reset | ESC=Exit ║\n");
             std::printf("╚══════════════════════════════════════════════════════════╝\n");
-            lastUIUpdate = now;
+            lastUIUpdate = nowUI;
         }
         
         // Simple automatic camera rotation for now (TODO: add mouse controls)
@@ -1789,7 +1842,7 @@ int main(){
 
         }
         
-        // M2: Render volume effects as overlay (AFTER particles for visibility)
+    // M2: Render volume effects as overlay (AFTER particles for visibility)
         if(enableVolumeRendering && volumePipe != VK_NULL_HANDLE && volumeLayout != VK_NULL_HANDLE) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, volumePipe);
             
@@ -1804,17 +1857,26 @@ int main(){
                 glm::vec3 volMin; float _pad1; // world AABB
                 glm::vec3 volMax; float stepBase;
                 float kappa; float exposure; int maxSteps; int brickRes;
-                float autoExposure; float targetLuminance; float _pad2; float _pad3;
+                float densityBoost; float targetLuminance; float _pad2; int debugMode; // densityBoost + runtime mode
             } pc;
             
-            // Compute camera position from yaw/pitch/distance using global variables
+            // Compute camera based on mode (free-fly vs orbit)
             glm::vec3 camPos;
-            camPos.x = g_camDist * cos(g_camPitch) * sin(g_camYaw);
-            camPos.y = g_camDist * sin(g_camPitch);
-            camPos.z = g_camDist * cos(g_camPitch) * cos(g_camYaw);
+            glm::mat4 view;
+            if (g_freeFly) {
+                glm::vec3 fwd{ std::sin(g_camYaw) * std::cos(g_camPitch),
+                               std::sin(g_camPitch),
+                               std::cos(g_camYaw) * std::cos(g_camPitch) };
+                camPos = g_camPos;
+                view = glm::lookAt(camPos, camPos + fwd, glm::vec3(0.0f, 1.0f, 0.0f));
+            } else {
+                camPos.x = g_camDist * std::cos(g_camPitch) * std::sin(g_camYaw);
+                camPos.y = g_camDist * std::sin(g_camPitch);
+                camPos.z = g_camDist * std::cos(g_camPitch) * std::cos(g_camYaw);
+                view = glm::lookAt(camPos, g_camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+            }
             
-            // Calculate proper view and projection matrices
-            glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+            // Calculate proper projection matrix
             glm::mat4 proj = glm::perspective(glm::radians(45.0f), float(extent.width)/float(extent.height), 0.1f, 100.0f);
             glm::mat4 viewProj = proj * view;
             
@@ -1835,15 +1897,49 @@ int main(){
             pc.exposure = 50.0f;  // EXTREME exposure boost for visibility
             pc.maxSteps = 128;    // More steps for quality
             pc.brickRes = 4;      // 4x4x4 bricks
-            
-            // Auto-exposure DISABLED for maximum visibility  
-            pc.autoExposure = 0.0f;     // DISABLED - use manual exposure only
-            pc.targetLuminance = 0.2f;  // ignored when autoExposure = 0
+
+            // Density boost to scale rho for visibility (runtime adjustable with [ and ])
+            pc.densityBoost = g_densityBoost;  
+            pc.targetLuminance = 0.2f;  // reserved
             pc._pad2 = 0.0f;
-            pc._pad3 = 0.0f;
+            pc.debugMode = g_volumeMode;
             
+            // Restrict rendering to the screen-space AABB of the volume for performance
+            glm::vec3 bmin = pc.volMin;
+            glm::vec3 bmax = pc.volMax;
+            glm::vec3 corners[8] = {
+                {bmin.x,bmin.y,bmin.z}, {bmax.x,bmin.y,bmin.z}, {bmin.x,bmax.y,bmin.z}, {bmax.x,bmax.y,bmin.z},
+                {bmin.x,bmin.y,bmax.z}, {bmax.x,bmin.y,bmax.z}, {bmin.x,bmax.y,bmax.z}, {bmax.x,bmax.y,bmax.z}
+            };
+            float minX = float(extent.width), minY = float(extent.height), maxX = 0.0f, maxY = 0.0f;
+            for (int i = 0; i < 8; ++i) {
+                glm::vec4 clip = viewProj * glm::vec4(corners[i], 1.0f);
+                if (clip.w <= 1e-4f) continue; // behind camera, skip
+                glm::vec3 ndc = glm::vec3(clip) / clip.w;
+                float sx = (ndc.x * 0.5f + 0.5f) * extent.width;
+                float sy = (ndc.y * 0.5f + 0.5f) * extent.height;
+                minX = std::min(minX, sx); maxX = std::max(maxX, sx);
+                minY = std::min(minY, sy); maxY = std::max(maxY, sy);
+            }
+            // Clamp and build scissor
+            int ix = int(std::max(0.0f, std::min(minX, float(extent.width))));
+            int iy = int(std::max(0.0f, std::min(minY, float(extent.height))));
+            int ax = int(std::max(0.0f, std::min(maxX, float(extent.width))));
+            int ay = int(std::max(0.0f, std::min(maxY, float(extent.height))));
+            VkRect2D scissor{};
+            scissor.offset = { ix, iy };
+            scissor.extent = { uint32_t(std::max(0, ax - ix)), uint32_t(std::max(0, ay - iy)) };
+            if (scissor.extent.width == 0 || scissor.extent.height == 0) {
+                // Nothing visible; skip draw but keep states consistent
+            } else {
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+            }
+
             vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
             vkCmdDraw(cmd, 3, 1, 0, 0); // Draw fullscreen triangle
+            // Restore full scissor for subsequent draws
+            VkRect2D full{}; full.offset = {0,0}; full.extent = { extent.width, extent.height };
+            vkCmdSetScissor(cmd, 0, 1, &full);
         } // End M2 volume rendering as overlay
         
         // ImGui rendering disabled
@@ -1926,9 +2022,23 @@ int main(){
         if(deltaTime >= 1.0f) { // Update every second
             currentFPS = frameCount / deltaTime;
             const char* pipelineType = (useMeshShaders && meshPipe != VK_NULL_HANDLE) ? "Mesh Shaders" : "Instanced";
+            static const char* kModeNames[5] = {"INTERSECT","SLICE","UV","PROC","VOLUME"};
+            int modeIndex = g_volumeMode;
+            if (modeIndex < 0) modeIndex = 0; else if (modeIndex > 4) modeIndex = 4;
+            const char* modeName = kModeNames[modeIndex];
             std::cout << "[Milestone 2] FPS: " << currentFPS 
                       << " | Pipeline: " << pipelineType 
-                      << " | Particles: " << PARTICLE_COUNT << std::endl;
+                      << " | Particles: " << PARTICLE_COUNT
+                      << " | VolMode: " << modeName
+                      << " | densityBoost: " << g_densityBoost
+                      << " | kappa: " << 0.1f
+                      << " | exposure: " << 50.0f
+                      << std::endl;
+            // Update window title with concise status
+            char title[256];
+            std::snprintf(title, sizeof(title), "plasma_vk - %.0f FPS | %s | Mode:%s | boost:%.0f",
+                          currentFPS, pipelineType, modeName, g_densityBoost);
+            glfwSetWindowTitle(win, title);
             frameCount = 0;
             lastFPSTime = fpsTime;
         }
