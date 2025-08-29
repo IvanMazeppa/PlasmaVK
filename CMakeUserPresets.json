@@ -24,6 +24,12 @@
       "displayName": "Windows MSVC (Volume: PROC)",
       "inherits": "windows-msvc",
       "cacheVariables": { "VOLUME_DEBUG_MODE": "PROC" }
+    },
+    {
+      "name": "windows-msvc-volume",
+      "displayName": "Windows MSVC (Volume: VOLUME)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "VOLUME_DEBUG_MODE": "VOLUME" }
     }
   ],
   "buildPresets": [
@@ -50,7 +56,12 @@
       "displayName": "Windows Debug (PROC)",
       "configurePreset": "windows-msvc-proc",
       "configuration": "Debug"
+    },
+    {
+      "name": "windows-debug-volume",
+      "displayName": "Windows Debug (VOLUME)",
+      "configurePreset": "windows-msvc-volume",
+      "configuration": "Debug"
     }
   ]
 }
-

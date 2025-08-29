@@ -365,6 +365,10 @@ int main(){
     
     vkb::DeviceBuilder db{ phys };
     db.add_pNext(&dyn);
+    // Core feature required when enabling Robustness2 per spec VUID 04000
+    VkPhysicalDeviceFeatures coreFeats{};
+    coreFeats.robustBufferAccess = VK_TRUE;
+   // db.add_required_features(coreFeats);
     
     // TODO: Enable wireframe features later
     // For now, disable line mode to get particles working
@@ -543,9 +547,12 @@ int main(){
     VkSamplerCreateInfo samplerCI{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     samplerCI.magFilter = VK_FILTER_LINEAR;
     samplerCI.minFilter = VK_FILTER_LINEAR;
+    samplerCI.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST; // no mips on 3D volumes
     samplerCI.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerCI.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerCI.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerCI.minLod = 0.0f;
+    samplerCI.maxLod = 0.0f; // force LOD 0
     samplerCI.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     VK_CHECK(vkCreateSampler(device, &samplerCI, nullptr, &volumeSampler));
     
@@ -1592,8 +1599,9 @@ int main(){
         VkImageMemoryBarrier2 imgs[2]{};
         for(int i = 0; i < 2; i++) {
             imgs[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            imgs[i].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            imgs[i].srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+            // Account for both compute writes and the debug transfer read we issued
+            imgs[i].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            imgs[i].srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
             imgs[i].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             imgs[i].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
             imgs[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -1814,10 +1822,11 @@ int main(){
             pc.camPos = camPos;
             pc._pad0 = 0.0f;
             
-            // Volume world bounds (centered sphere with radius 4.0)
-            pc.volMin = glm::vec3(-4.0f, -4.0f, -4.0f);
+            // Volume world bounds: align with compute's worldToTex (centered, radius = shapeRadius)
+            float volRadius = shapeRadius;
+            pc.volMin = glm::vec3(-volRadius);
             pc._pad1 = 0.0f;
-            pc.volMax = glm::vec3(4.0f, 4.0f, 4.0f);
+            pc.volMax = glm::vec3(volRadius);
             
             // Performance and rendering parameters - BOOSTED for visibility
             glm::vec3 volSize = pc.volMax - pc.volMin;
@@ -1944,6 +1953,12 @@ int main(){
     if(volumeLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
     if(fullscreenVertSM != VK_NULL_HANDLE) vkDestroyShaderModule(device, fullscreenVertSM, nullptr);
     if(volumeFragSM != VK_NULL_HANDLE) vkDestroyShaderModule(device, volumeFragSM, nullptr);
+    if(rhoImageView != VK_NULL_HANDLE) vkDestroyImageView(device, rhoImageView, nullptr);
+    if(tempImageView != VK_NULL_HANDLE) vkDestroyImageView(device, tempImageView, nullptr);
+    if(volumeSampler != VK_NULL_HANDLE) vkDestroySampler(device, volumeSampler, nullptr);
+    if(rhoImage != VK_NULL_HANDLE) vmaDestroyImage(allocator, rhoImage, rhoImageAlloc);
+    if(tempImage != VK_NULL_HANDLE) vmaDestroyImage(allocator, tempImage, tempImageAlloc);
+    destroy_buffer(allocator, brickOccupancySSBO);
     
     destroy_buffer(allocator, posSSBO);
     destroy_buffer(allocator, velSSBO);

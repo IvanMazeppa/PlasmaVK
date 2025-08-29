@@ -1,0 +1,58 @@
+Vulkan 1.4 Volumetric Raymarch Debug Analysis
+==============================================
+
+PROBLEM:
+--------
+Volumetric raymarch overlay showing colorful cube instead of cloud-like fog effect.
+
+DEBUG MODE STATUS:
+-----------------
+✓ INTERSECT (ray/AABB): Working
+✓ UV (world→texture mapping): Shows colorful cube gradients, magenta background (ray miss)
+✓ SLICE (mid-Z sample of 3D density): Unknown status
+✓ PROC (procedural fog ball): Shows teal fog sphere, confirms overlay pipeline working
+✗ VOLUME (density+temperature raymarch): Empty/faint output
+
+TECHNICAL SETUP:
+---------------
+Host Pipeline:
+- Compute shader "splat" writes to 3D storage images
+- Transition barriers to FRAGMENT with READ_ONLY layouts
+- Descriptor set 1: combined image samplers to same 3D images
+- 3D R16F textures: rho (density), temp (accumulated temperature)
+
+Push Constants:
+- invViewProj (inverse view-projection matrix)
+- camera position
+- volume AABB bounds
+- stepBase (raymarch step size)
+- kappa (extinction coefficient)
+- exposure (brightness control)
+- maxSteps (raymarch iteration limit)
+
+Render State:
+- Depth test: DISABLED
+- Blending: PREMULTIPLIED ALPHA
+- UV/PROC modes render correctly
+
+SYMPTOMS:
+---------
+1. UV mode shows cube with colorful gradients (not volumetric)
+2. PROC mode correctly displays teal fog sphere
+3. VOLUME mode appears empty or too faint to see
+
+POTENTIAL ISSUES TO INVESTIGATE:
+--------------------------------
+1. Density values zero or too small
+2. Step size / maxSteps / kappa / exposure too conservative
+3. AABB ↔ world mapping mismatch (NDC reconstruction, invViewProj, volume bounds)
+4. Descriptor/set index or layout mismatches between storage and sampled textures
+5. Image layout transitions or barriers missing/incorrect
+6. Sampler addressing/clamp and coordinate normalization issues
+
+REQUIRED OUTPUT:
+---------------
+Need a prioritized debugging checklist with:
+1. Concrete parameter ranges to test
+2. Minimum shader/host code edits to isolate errors
+3. Short-path fix to achieve clearly visible fog result
